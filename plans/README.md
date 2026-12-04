@@ -37,6 +37,25 @@ the audit and one commit.
 | [003](003-docs-and-release.md) | Pinned release job, docs that match the code, `AGENTS.md` | A: pin the workflows · B: README, help text, `SKILL.md` · C: `AGENTS.md` | P2-P3 | S each | — (after 001 and 002) | DONE: merged 2026-11-11 as `38e1299` (PR atralice/skillLib#141). Branch `advisor/003-docs-and-release` (4 commits, tip `82c7de6`), worktree `.claude/worktrees/agent-aed528b02bbb60065` |
 | [004](004-status-json-speed.md) | `status --json` reads only this repo's transcripts and computes its status once | one part; measures first | P3 | M | 002 (part D) | REJECTED 2026-11-11: fast enough. `status --json` takes 0.18 to 0.21 s with 64 project folders (threshold 0.40 s). No code changed. |
 
+### Second round, 2026-11-14 (planned at commit `97c3fb0`, skilllib 1.15.0)
+
+Three plans from a direction review, not from a new audit. The goal: an agent
+in any agent program manages skills for each project and globally, also when
+several agents run at the same time. Baseline at `97c3fb0`, run on
+2026-11-14: `pnpm type-check` passes; `pnpm test` passes (457 tests, about 27
+seconds). The code in the plans was not compiled or run. The test setups of
+plans 006 and 007 were checked against the CLI as it is at `97c3fb0`.
+
+| Plan | Title | Parts | Priority | Effort | Depends on | Status |
+|------|-------|-------|----------|--------|------------|--------|
+| [005](005-run-lock.md) | Two skilllib runs at the same time cannot lose a pin | one part; the failing test first | P1 | M | — | DONE, not merged: PR atralice/skillLib#149 (reviewed 2026-11-23: type check and 462 tests pass; the lost pin went from 15 of 15 rounds to 0 of 15). Branch `advisor/005-run-lock` (2 commits, tip `8de7285`), worktree `.claude/worktrees/agent-ac724ec357f259b86` |
+| [006](006-global-commands.md) | An agent can add, remove and list global skills from the CLI | one part: `global add`, `global remove`, `--json` for `global`, `keep`, `unkeep` | P1 | M | 005 (soft) | TODO |
+| [007](007-json-for-text-commands.md) | `link`, `tidy`, `restore` and `harnesses` print JSON for agents | A: `harnesses` · B: `restore` · C: `link` · D: `tidy` · E: docs | P2 | M | 005, 006 (order only) | TODO |
+
+Plan 005 has a table "Decisions for the maintainer" at its top (scope of the
+lock, wait time, which commands take it). Read it before you dispatch the
+plan.
+
 Status values: TODO | IN PROGRESS | DONE | BLOCKED (with one-line reason) | REJECTED (with one-line rationale: the finding was fixed independently, or the approach was abandoned)
 
 For a plan with parts, write the parts that are done in the Status cell, for
@@ -54,6 +73,31 @@ example `IN PROGRESS (A, B done)`.
 - 004 requires 002 part D: the contract test guards the output while 004
   changes code that `status` shares with other commands. 004 measures first
   and can end as REJECTED.
+
+- **Merge each of 005, 006 and 007 into `main` before you dispatch the
+  next.** Each executor starts its worktree from `origin/main`, and the three
+  plans edit the same lines (line 11 of `skills/skilllib/SKILL.md`, both
+  lists of `--json` commands, the `import type` line of `src/commands.ts`).
+- **Found while planning 006, not planned:** `skilllib install <source>
+  --global --force` replaces a global copy that has edits the library does
+  not have, with no backup (`installGlobal` in `src/install.ts`, `copySkill`
+  in `src/skills.ts:72`). This breaks the rule "Do not lose user data". Plan
+  006 keeps `global add` away from that path (it takes no `--force`).
+- **Found in the review of 005, not planned:** `plugin`, `apply` and
+  `doctor --fix` hold the lock while they run `claude plugin install` or
+  `claude plugin update` (`claude()` in `src/plugins.ts`, up to 2 minutes).
+  Other runs wait 30 seconds and then stop with an error. The fix: take the
+  lock around the write only, as `install` does. Also not checked: Linux and
+  Windows (CI did not run), a signal during a run, `install` from the network.
+- Run 005, 006 and 007 one at a time, in that order. All three edit
+  `src/commands.ts`; 006 and 007 also edit `src/json.ts`, `src/output.ts`,
+  `src/contract.test.ts`, `skills/skilllib/SKILL.md` and `README.md`. Each
+  plan's drift check says which changes of the earlier plans to expect.
+- 006 and 007 do not require 005 to work. 005 goes first because it decides
+  which commands take the lock: every command does, except a named read-only
+  list, so the subcommands that 006 adds are covered with no more work.
+- 007 edits line 11 of `skills/skilllib/SKILL.md` after 006 edited it. Its
+  step E2 says what to do in both cases.
 
 ## Selected findings that are only partly planned
 
@@ -77,10 +121,11 @@ So that nobody audits them again without a new reason.
   treat committed folders as new. No real trigger was confirmed. Needs a
   reproduction first (for example a "dubious ownership" checkout).
 - **No lock between two skilllib runs** (`stash` in `src/library.ts:1233`,
-  `writeManifest` in `src/project.ts:117`): not planned. Two agents at the
-  same moment can lose a pin or a backup index entry. The fix (a lock file
-  with expiry) is a design decision for the maintainer. Plan 002 part B covers the
-  interrupted-run case only.
+  `writeManifest` in `src/project.ts:117`): **no longer rejected. Plan 005
+  covers it (2026-11-14).** The new reason: it was reproduced. Two
+  `skilllib add` runs at the same moment in one repo lost one pin in 15 of 15
+  rounds at commit `97c3fb0`; the same runs one after the other lost none.
+  The lost backup index entry is the same pattern and was not reproduced.
 - **Content hashes depend on line endings** (`src/skills.ts:62`): not planned.
   A Windows checkout with `core.autocrlf=true` would show committed skills as
   edited. The fix changes every recorded hash and needs a migration design.
@@ -127,6 +172,10 @@ them.
    `skilllib apply` when `doctor` reports a matching issue (delete unused
    library skills, update or uninstall a plugin). Deleting a global skill and
    pinning an older version are app-only. Plan 003 part B makes the README say so.
+   **Partly planned on 2026-11-14:** plan 006 covers the global skills
+   (delete, add, list as JSON). Plan 007 covers the list of backups as JSON,
+   and `--json` for `link`, `tidy` and `harnesses`. Still open: delete a
+   library skill, `add name@N`, and list, update or uninstall a plugin.
 2. **Add `uses` to `list --json`.** The text `list` shows uses and origin; the
    JSON does not (`src/here.ts:140`).
 3. **Count usage from Codex and Grok.** Today only Claude Code transcripts
