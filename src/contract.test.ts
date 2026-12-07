@@ -98,6 +98,7 @@ const rows: (() => Row)[] = [
   () => ({ name: "harnesses", args: ["harnesses"], code: 0 }),
   () => ({ name: "restore", args: ["restore"], code: 0 }),
   () => ({ name: "restore of a name with no backup", args: ["restore", "nope"], code: 1, error: true }),
+  () => ({ name: "link", args: ["link"], code: 0 }),
   // Nothing listens on port 1, so the search fails at once: the error path, with no network.
   () => ({ name: "search when skills.sh can't be reached", args: ["search", "react"], code: 1, error: true, env: { SKILLLIB_SKILLS_API: "http://127.0.0.1:1" } }),
 ];

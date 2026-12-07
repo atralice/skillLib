@@ -834,3 +834,19 @@ test("restore --json lists what can be put back, and then says where it put it",
   expect(JSON.parse(r.out)).toEqual({ restored: [{ name: "mine", to: join(tmp, ".claude", "skills", "mine") }] });
   expect(JSON.parse(cli(repo, "restore", "--json").out)).toEqual({ backups: [] });
 });
+
+test.skipIf(process.platform === "win32")("link --json names the skills it linked and the folders the links went in", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  expect(cli(repo, "add", "alpha").code).toBe(0);
+  // Claude Code's link goes missing: only Codex can use alpha now.
+  rmSync(join(repo, ".claude", "skills", "alpha"), { recursive: true, force: true });
+
+  const r = cli(repo, "link", "--json");
+  expect(r.code).toBe(0);
+  expect(r.out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(r.out)).toEqual([{ project: "web", path: repo, linked: [{ name: "alpha", into: [".claude/skills"] }] }]);
+  expect(lstatSync(join(repo, ".claude", "skills", "alpha")).isSymbolicLink()).toBe(true);
+  // Nothing left to link: an empty list, and still exit 0.
+  expect(JSON.parse(cli(repo, "link", "--json").out)).toEqual([{ project: "web", path: repo, linked: [] }]);
+});

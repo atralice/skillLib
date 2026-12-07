@@ -41,7 +41,7 @@ import { detailWithGit, findIssues, runFix, usageIssues, type Choice, type Issue
 import { installFound, installGlobal, parseInstallSpec, resolveInstallDir, searchSkills, type InstalledSkill, type SkillHit } from "./install.js";
 import { byWeight, checkBrief, freshLabel, libraryFresh, promptTokens, tokenSum, type CheckLever, type CheckRow } from "./check.js";
 import { cursorPlugins, installedPlugins, pluginBackups, pluginNameOf, restorePlugin, setPluginOn, type InstalledPlugin } from "./plugins.js";
-import type { AllChangesJson, ApplyJson, ChangeJson, CheckJson, DoctorJson, GlobalAddJson, GlobalJson, GlobalMoveJson, GlobalRemoveJson, ImportJson, InstallJson, OutdatedJson, PluginJson, ProjectsJson, UsageJson } from "./json.js";
+import type { AllChangesJson, ApplyJson, ChangeJson, CheckJson, DoctorJson, GlobalAddJson, GlobalJson, GlobalMoveJson, GlobalRemoveJson, ImportJson, InstallJson, LinkJson, OutdatedJson, PluginJson, ProjectsJson, UsageJson } from "./json.js";
 import { moveGlobalSkills, removeGlobalSkills } from "./move.js";
 import { applyTidy, describeStep, folderLabel, foldersOf, gitVisibleSteps, planGlobalTidy, planProjectTidy, type TidyReport } from "./tidy.js";
 
@@ -977,9 +977,18 @@ export function harnessesCommand(args: Args) {
 /** Makes every skill in the project (or --all projects) usable by every harness you use. */
 export function link(args: Args) {
   const roots = projectsFor(args);
+  const results: LinkJson = [];
   for (const root of roots) {
     // --allow-tracked is for this run only; the app's "Add links everywhere" is what remembers the repo.
     const res = linkAll(root, { allowTracked: args.allowTracked });
+    results.push({
+      project: basename(root),
+      path: root,
+      linked: res.linked,
+      ...(res.blocked.length ? { blocked: res.blocked } : {}),
+      ...(res.uncommitted.length ? { uncommitted: res.uncommitted } : {}),
+      ...(res.inTheWay.length ? { inTheWay: res.inTheWay } : {}),
+    });
     const label = args.all ? `${basename(root)}: ` : "";
     if (res.linked.length) success(`${label}linked ${res.linked.length} skill(s) for your other agents`);
     else if (!args.all && !res.blocked.length && !res.uncommitted.length && !res.inTheWay.length) {
@@ -1004,6 +1013,7 @@ export function link(args: Args) {
       );
     }
   }
+  if (args.json) json("link", results);
 }
 
 /** Your global skills: skilllib global [keep|unkeep|add|remove <name>...] | global move <name>... --to <repo>... */
