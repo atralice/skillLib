@@ -60,7 +60,7 @@ Agents:
                                  Teach your agents to use skilllib, so you can ask them
                                  "which skills can you use here?" in any repo
   --json                         Machine-readable output (status list show projects outdated
-                                 usage doctor apply add remove sync update import global agent-skill install search check plugin)
+                                 usage doctor apply add remove sync update import global agent-skill install search check plugin link tidy restore harnesses)
 
 Options: --force (overwrite local edits)  --allow-tracked (link into git-tracked skill folders)  --days N
 `.trim();

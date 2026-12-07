@@ -434,7 +434,7 @@ A command exits 1 when it couldn't do all you asked: a skill skipped (not in the
 
 Only one command at a time changes your skills. A command that changes something waits for another skilllib run to finish (two agents, or two worktrees). After 30 seconds it stops with an error and changes nothing: run it again. `status`, `list` and the other commands that only read never wait.
 
-**`--json`** prints one line of JSON on stdout, for scripts and agents. Messages and warnings go to stderr. It works with `status`, `list`, `show`, `projects`, `outdated`, `usage`, `doctor`, `apply`, `add`, `remove`, `sync`, `update`, `import`, `global` (the listing, `keep`, `unkeep`, `add`, `remove` and `move`), `agent-skill`, `install`, `search`, `check` and `plugin`. The output is shaped to keep agents fast and cheap:
+**`--json`** prints one line of JSON on stdout, for scripts and agents. Messages and warnings go to stderr. It works with `status`, `list`, `show`, `projects`, `outdated`, `usage`, `doctor`, `apply`, `add`, `remove`, `sync`, `update`, `import`, `global` (the listing, `keep`, `unkeep`, `add`, `remove` and `move`), `agent-skill`, `install`, `search`, `check`, `plugin`, `link`, `tidy`, `restore` and `harnesses`. The output is shaped to keep agents fast and cheap:
 
 - **`status --json`** answers everything about the repo in one call:
   - the repo's skills, with their source, version, state and git state
