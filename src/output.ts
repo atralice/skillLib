@@ -7,7 +7,10 @@ import type {
   ApplyJson,
   DoctorJson,
   ErrorJson,
+  GlobalAddJson,
+  GlobalJson,
   GlobalMoveJson,
+  GlobalRemoveJson,
   ImportJson,
   InstallJson,
   ListJson,
@@ -52,6 +55,9 @@ type JsonOutputs = {
   doctor: DoctorJson;
   apply: ApplyJson;
   "global move": GlobalMoveJson;
+  global: GlobalJson;
+  "global add": GlobalAddJson;
+  "global remove": GlobalRemoveJson;
   usage: UsageJson;
   check: CheckJson;
   plugin: PluginJson;

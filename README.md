@@ -227,7 +227,9 @@ Edit a skill once in **Your skills** (Enter → *Edit SKILL.md*). Every repo tha
 
 - **Move it to the repos that need it…**: tick the repos (the ones where Claude Code used it are pre-ticked). It goes into your library and those repos, and stops loading globally. If a repo commits a folder one of your agents needs a link in (often `.claude/skills`), skilllib asks before adding it there. From the command line: `skilllib global move <name>... --to <repo>...`.
 - **Keep it global on purpose**: skilllib stops warning about it (also `skilllib global keep <name>`). The mark only records your decision; to undo it, pick **Stop marking it as global on purpose**.
-- **Delete it**: it goes to Settings › Backups.
+- **Delete it**: it goes to Settings › Backups (also `skilllib global remove <name>`).
+
+To load one of your library skills in every repo: `skilllib global add <name>`. It goes into the fewest global folders your agents read, and is marked as global on purpose.
 
 When some of your agents can't see a global skill, that's a separate issue, **Not every agent can use it**. This happens, for example, with a Codex skill in `~/.agents/skills` or `~/.codex/skills`, which Claude Code doesn't read. Its choice, **Link it for Claude Code**, adds a link in `~/.claude/skills`, and nothing is copied or moved. Moving it to repos works for every agent too. For a skill you keep global on purpose, the link is the ★ fix.
 
@@ -383,7 +385,7 @@ A skill is a folder with a `SKILL.md`. These are all the places your agents load
 
 ## Command line
 
-Most of what the app does also works as a command, for your agents, scripts and CI. A few actions have no command of their own yet. Deleting a library skill and updating or uninstalling a plugin run only through `skilllib apply`, when `doctor` reports them. Deleting a global skill and pinning an older version are app-only.
+Most of what the app does also works as a command, for your agents, scripts and CI. A few actions have no command of their own yet. Deleting a library skill and updating or uninstalling a plugin run only through `skilllib apply`, when `doctor` reports them. Pinning an older version is app-only.
 
 ```
 skilllib                        open the app (prints `status` when piped)
@@ -406,6 +408,8 @@ skilllib tidy [--all|--global]  one real copy per skill, plus only the links you
 skilllib list | show <name>     your library
 skilllib import <dir>...        add skill folders to your library (--global: all your global skills); a repo that tracks that copy pins the new version
 skilllib global [keep|unkeep]   your global skills; mark the ones you keep global on purpose
+skilllib global add <name>      load a library skill in every repo
+skilllib global remove <name>   stop loading a global skill everywhere (restore puts it back)
 skilllib global move <name> --to <repo>   load a global skill only in those repos
 skilllib new <name> [desc]      create a skill
 
@@ -430,7 +434,7 @@ A command exits 1 when it couldn't do all you asked: a skill skipped (not in the
 
 Only one command at a time changes your skills. A command that changes something waits for another skilllib run to finish (two agents, or two worktrees). After 30 seconds it stops with an error and changes nothing: run it again. `status`, `list` and the other commands that only read never wait.
 
-**`--json`** prints one line of JSON on stdout, for scripts and agents. Messages and warnings go to stderr. It works with `status`, `list`, `show`, `projects`, `outdated`, `usage`, `doctor`, `apply`, `add`, `remove`, `sync`, `update`, `import`, `global move`, `agent-skill`, `install`, `search`, `check` and `plugin`. The output is shaped to keep agents fast and cheap:
+**`--json`** prints one line of JSON on stdout, for scripts and agents. Messages and warnings go to stderr. It works with `status`, `list`, `show`, `projects`, `outdated`, `usage`, `doctor`, `apply`, `add`, `remove`, `sync`, `update`, `import`, `global` (the listing, `keep`, `unkeep`, `add`, `remove` and `move`), `agent-skill`, `install`, `search`, `check` and `plugin`. The output is shaped to keep agents fast and cheap:
 
 - **`status --json`** answers everything about the repo in one call:
   - the repo's skills, with their source, version, state and git state

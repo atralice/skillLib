@@ -1,5 +1,5 @@
 import { basename } from "node:path";
-import { addRefusal, addSkill, blindSaid, blindWithoutGlobal, copiesDiffer, importSkill, strandedLinks, inTheWaySaid, trackBlocker, unloadGlobal, withoutForceHint, type Change } from "./library.js";
+import { addRefusal, addSkill, blindSaid, blindWithoutGlobal, copiesDiffer, deleteGlobal, entryExists, importSkill, strandedLinks, inTheWaySaid, trackBlocker, unloadGlobal, withoutForceHint, type Change } from "./library.js";
 import { realPath } from "./paths.js";
 import { treeHash } from "./skills.js";
 import { knownProjects } from "./project.js";
@@ -82,5 +82,30 @@ export function moveGlobalSkills(
     const left = strandedLinks(name, copies, [...roots, ...knownProjects()], label);
     const failed = copies.map((m) => unloadGlobal(m.path, m.links)).find((r) => !r.ok);
     return failed && !failed.ok ? { name, moved: false, reason: failed.reason, changes } : { name, moved: true, changes, ...(left.length ? { left } : {}) };
+  });
+}
+
+/** What removing one global skill did. `left`: as in GlobalMove. */
+export type GlobalRemoval = { name: string; removed: boolean; reason?: string; left?: string[] };
+
+/**
+ * Removes global skills by name, every copy of each (restorable from the backups). Like a move, never while an
+ * agent in one of your repos would then lack a skill that repo holds: checked before anything goes.
+ */
+export function removeGlobalSkills(skills: GlobalSkill[], roots: string[] = knownProjects(), label: (root: string) => string = basename): GlobalRemoval[] {
+  const byName = new Map<string, GlobalSkill[]>();
+  for (const m of skills) byName.set(m.name, [...(byName.get(m.name) ?? []), m]);
+  return [...byName].map(([name, copies]): GlobalRemoval => {
+    const blind = blindWithoutGlobal(name, copies, roots);
+    if (blind.length) return { name, removed: false, reason: `nothing removed: ${blindSaid(name, blind, label)}` };
+    // Found before the copies go: a broken link isn't found as a skill afterwards.
+    const left = strandedLinks(name, copies, roots, label);
+    for (const m of copies) {
+      // A copy that was a link through another one went with it.
+      if (!entryExists(m.path)) continue;
+      const r = deleteGlobal(m.path, m.links);
+      if (!r.ok) return { name, removed: false, reason: r.reason };
+    }
+    return { name, removed: true, ...(left.length ? { left } : {}) };
   });
 }

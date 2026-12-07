@@ -38,11 +38,11 @@ import { libraryOrigins, machineSkills, skillsLoadedIn } from "./sources.js";
 import { addRoot, discoverProjects, enabledHarnesses, expandHome, keptGlobal, readConfig, removeRoot, setHarnesses, setHidden, setKeepGlobal, visibleProjects } from "./config.js";
 import { harness, HARNESSES, installDirs, onPath, projectDirsInUse, type HarnessId } from "./harnesses.js";
 import { detailWithGit, findIssues, runFix, usageIssues, type Choice, type Issue } from "./health.js";
-import { installFound, parseInstallSpec, resolveInstallDir, searchSkills, type InstalledSkill, type SkillHit } from "./install.js";
+import { installFound, installGlobal, parseInstallSpec, resolveInstallDir, searchSkills, type InstalledSkill, type SkillHit } from "./install.js";
 import { byWeight, checkBrief, freshLabel, libraryFresh, promptTokens, tokenSum, type CheckLever, type CheckRow } from "./check.js";
 import { cursorPlugins, installedPlugins, pluginBackups, pluginNameOf, restorePlugin, setPluginOn, type InstalledPlugin } from "./plugins.js";
-import type { AllChangesJson, ApplyJson, ChangeJson, CheckJson, DoctorJson, GlobalMoveJson, ImportJson, InstallJson, OutdatedJson, PluginJson, ProjectsJson, UsageJson } from "./json.js";
-import { moveGlobalSkills } from "./move.js";
+import type { AllChangesJson, ApplyJson, ChangeJson, CheckJson, DoctorJson, GlobalAddJson, GlobalJson, GlobalMoveJson, GlobalRemoveJson, ImportJson, InstallJson, OutdatedJson, PluginJson, ProjectsJson, UsageJson } from "./json.js";
+import { moveGlobalSkills, removeGlobalSkills } from "./move.js";
 import { applyTidy, describeStep, folderLabel, foldersOf, gitVisibleSteps, planGlobalTidy, planProjectTidy, type TidyReport } from "./tidy.js";
 
 
@@ -992,12 +992,14 @@ export function link(args: Args) {
   }
 }
 
-/** Your global skills, and which you keep global on purpose: skilllib global [keep|unkeep <name>...] */
+/** Your global skills: skilllib global [keep|unkeep|add|remove <name>...] | global move <name>... --to <repo>... */
 export function globalCommand(args: Args) {
   const [action, ...names] = args.positional;
   // Global skills one of your agents loads (a folder none of them reads loads nothing).
   const yours = yourGlobals().filter((m) => m.harnesses.length);
   if (action === "move") return moveGlobal(args, names, yours);
+  if (action === "add") return addGlobal(args, names);
+  if (action === "remove" || action === "rm") return removeGlobal(args, names, yours);
   if (action === "keep" || action === "unkeep") {
     const unknown = names.filter((n) => !yours.some((m) => m.name === n));
     if (!names.length || unknown.length) {
@@ -1006,14 +1008,61 @@ export function globalCommand(args: Args) {
     setKeepGlobal(names, action === "keep");
     success(action === "keep" ? `Keeping ${names.join(", ")} global on purpose` : `${names.join(", ")} will show up in cleanup again`);
   } else if (action) {
-    throw new Error("Usage: skilllib global [keep|unkeep <name>...] | skilllib global move <name>... --to <repo>...");
+    throw new Error("Usage: skilllib global [keep|unkeep|add|remove <name>...] | skilllib global move <name>... --to <repo>...");
   }
   const kept = keptGlobal();
+  if (args.json) return json("global", yours.map((m): GlobalJson[number] => ({ name: m.name, path: m.path, agents: m.harnesses, ...(kept.has(m.name) ? { kept: true as const } : {}) })));
   if (!yours.length) return info("None of your skills load globally.");
   for (const m of yours) info(`${kept.has(m.name) ? green("✓") : yellow("⚠")} ${m.name.padEnd(32)} ${dim(tildify(m.path))}`);
   // By name: a skill in two global folders is listed twice but is one skill to review.
   const unreviewed = new Set(yours.filter((m) => !kept.has(m.name)).map((m) => m.name)).size;
   if (unreviewed) info(dim(`\n${unreviewed} not reviewed. Keep one global on purpose: skilllib global keep <name>`));
+}
+
+/** skilllib global add <name>...: library skills load in every repo from now on (and are kept global on purpose). */
+function addGlobal(args: Args, names: string[]) {
+  if (!names.length) throw new Error("Usage: skilllib global add <name>...");
+  const results = names.map((name): GlobalAddJson[number] => {
+    // Never forced: replacing a global copy that has edits would lose them (nothing backs that copy up).
+    const r = installGlobal(name);
+    // installGlobal's hint is install's flag; here, say what to do instead.
+    if (!r.ok) return { skill: name, added: false, reason: r.reason.replace(/ \(pass --force[^)]*\)$/, `: save them first (skilllib import <its folder> --force), or remove that copy (skilllib global remove ${name})`) };
+    // A repo that has it too loads it twice: said, so the user can remove the repo's copy.
+    const alsoIn = projectsUsing(name);
+    return { skill: name, added: true, dirs: r.dirs, ...(alsoIn.length ? { alsoIn } : {}) };
+  });
+  if (results.some((r) => !r.added)) process.exitCode = 1;
+  if (args.json) return json("global add", results);
+  for (const r of results) {
+    if (!r.added) error(`${r.skill}: ${r.reason}`);
+    else {
+      success(`${r.skill} now loads in every repo (${r.dirs!.map((d) => tildify(d)).join(", ")})`);
+      if (r.alsoIn) warn(`${r.skill} is also in ${r.alsoIn.map((p) => basename(p)).join(", ")}: it loads twice there (skilllib doctor says how to fix it)`);
+    }
+  }
+}
+
+/** skilllib global remove <name>...: global skills stop loading everywhere; `skilllib restore` puts one back. */
+function removeGlobal(args: Args, names: string[], yours: ReturnType<typeof machineSkills>) {
+  if (!names.length) throw new Error("Usage: skilllib global remove <name>...");
+  const unknown = names.filter((n) => !yours.some((m) => m.name === n));
+  if (unknown.length) throw new Error(`Not one of your global skills: ${unknown.join(", ")} (see skilllib global)`);
+  const results = removeGlobalSkills(
+    yours.filter((m) => names.includes(m.name)),
+    [...new Set([...visibleProjects(), ...knownProjects()])],
+  );
+  if (results.some((r) => !r.removed)) process.exitCode = 1;
+  if (args.json) {
+    return json(
+      "global remove",
+      results.map(({ name, removed, reason, left }): GlobalRemoveJson[number] => ({ skill: name, removed, ...(reason ? { reason } : {}), ...(left ? { left } : {}) })),
+    );
+  }
+  for (const r of results) {
+    if (r.removed) success(`${r.name} no longer loads globally (skilllib restore ${r.name} puts it back)`);
+    else error(`${r.name}: ${r.reason}`);
+    if (r.left) warn(`${r.name}: ${r.left.join(", ")} now point${r.left.length === 1 ? "s" : ""} at nothing (the repo's own copy serves that package): remove ${r.left.length === 1 ? "it" : "them"}`);
+  }
 }
 
 /** A repo by the name of one of your projects, or by the path of its top folder. */
