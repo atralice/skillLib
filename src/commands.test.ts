@@ -328,6 +328,60 @@ describe("apply and global move, for agents", () => {
     expect(r.err).toContain("--to");
     expect(existsSync(join(tmp, ".claude", "skills", "mine"))).toBe(true);
   });
+
+  test("global --json lists your global skills, and keep marks one", () => {
+    expect(JSON.parse(cli(tmp, "global", "--json").out)).toEqual([{ name: "mine", path: join(tmp, ".claude", "skills", "mine"), agents: ["claude-code"] }]);
+    const kept = JSON.parse(cli(tmp, "global", "keep", "mine", "--json").out);
+    expect(kept).toEqual([{ name: "mine", path: join(tmp, ".claude", "skills", "mine"), agents: ["claude-code"], kept: true }]);
+  });
+
+  test("global add makes a library skill load in every repo for every agent, and keeps it on purpose", () => {
+    const r = cli(tmp, "global", "add", "alpha", "--json");
+    expect(r.code).toBe(0);
+    const [added] = JSON.parse(r.out);
+    expect(added).toMatchObject({ skill: "alpha", added: true });
+    // Claude Code reads ~/.claude/skills, Codex ~/.agents/skills: one real copy and one link.
+    expect(added.dirs).toEqual([join(tmp, ".claude", "skills", "alpha"), join(tmp, ".agents", "skills", "alpha")]);
+    expect(lstatSync(join(tmp, ".agents", "skills", "alpha")).isSymbolicLink()).toBe(true);
+    expect(readConfig().keepGlobal).toContain("alpha");
+  });
+
+  test("global add names the repos that already have the skill", () => {
+    const repo = web();
+    expect(cli(repo, "add", "alpha").code).toBe(0);
+    const [added] = JSON.parse(cli(tmp, "global", "add", "alpha", "--json").out);
+    expect(added.alsoIn).toEqual([repo]);
+  });
+
+  test("global add of a skill the library doesn't have changes nothing and exits 1", () => {
+    const r = cli(tmp, "global", "add", "nope", "--json");
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.out)).toEqual([{ skill: "nope", added: false, reason: "not in the library" }]);
+  });
+
+  test("global remove takes a global skill out everywhere, and restore puts it back", () => {
+    const r = cli(tmp, "global", "remove", "mine", "--json");
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out)).toEqual([{ skill: "mine", removed: true }]);
+    expect(existsSync(join(tmp, ".claude", "skills", "mine"))).toBe(false);
+    expect(cli(tmp, "restore", "mine").code).toBe(0);
+    expect(readFileSync(join(tmp, ".claude", "skills", "mine", "SKILL.md"), "utf-8")).toContain("body");
+  });
+
+  test("global remove takes every copy of a skill, the link for another agent included", () => {
+    expect(cli(tmp, "global", "add", "alpha").code).toBe(0);
+    expect(JSON.parse(cli(tmp, "global", "remove", "alpha", "--json").out)).toEqual([{ skill: "alpha", removed: true }]);
+    expect(existsSync(join(tmp, ".claude", "skills", "alpha"))).toBe(false);
+    // lstat: a link left pointing at nothing would still be an entry.
+    expect(() => lstatSync(join(tmp, ".agents", "skills", "alpha"))).toThrow();
+    expect(readConfig().keepGlobal ?? []).not.toContain("alpha");
+  });
+
+  test("global remove refuses a name that isn't one of your global skills", () => {
+    const r = cli(tmp, "global", "remove", "nope", "--json");
+    expect(r.code).toBe(1);
+    expect(JSON.parse(r.out).error).toContain("Not one of your global skills: nope");
+  });
 });
 
 describe("for agents: flags, errors and exit codes", () => {

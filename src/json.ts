@@ -179,6 +179,38 @@ export type GlobalMoveJson = {
   projects: { project: string; path: string; change: ChangeJson }[];
 }[];
 
+/** `skilllib global [keep|unkeep <name>...] --json`: your global skills, one entry per copy, after any change. */
+export type GlobalJson = {
+  name: string;
+  path: string;
+  /** Your agents that load it in every repo. */
+  agents: HarnessId[];
+  /** Marked as global on purpose: skilllib doesn't flag it. */
+  kept?: true;
+}[];
+
+/** `skilllib global add <name>... --json`: one entry per skill. */
+export type GlobalAddJson = {
+  skill: string;
+  /** Loads in every repo now (also when it already did). When false, `reason` says why. */
+  added: boolean;
+  reason?: string;
+  /** The global folders it is in: the real copy first, then its links. */
+  dirs?: string[];
+  /** Repos that already have it: it loads twice there, and doctor reports it. */
+  alsoIn?: string[];
+}[];
+
+/** `skilllib global remove <name>... --json`: one entry per skill. */
+export type GlobalRemoveJson = {
+  skill: string;
+  /** No longer global; `skilllib restore <name>` puts it back. When false, nothing was removed and `reason` says why. */
+  removed: boolean;
+  reason?: string;
+  /** Links in a repo's packages now pointing at nothing (the repo's own copy serves them): remove them. */
+  left?: string[];
+}[];
+
 /** `skilllib usage [--days N] --json` */
 export type UsageJson = {
   usageDays: number;

@@ -21,6 +21,8 @@ Set up:
   skilllib import <dir>...       Add skill folders to the library (--force replaces)
   skilllib import --global       Copy your global skills (every agent's folder) into the library
   skilllib global [keep|unkeep <name>...]  Your global skills; mark ones you keep global on purpose
+  skilllib global add <name>...  Load library skills in every repo
+  skilllib global remove <name>...  Stop loading global skills everywhere (skilllib restore puts one back)
   skilllib global move <name>... --to <repo>...
                                  Load global skills only in those repos (by path or project name)
 
@@ -58,7 +60,7 @@ Agents:
                                  Teach your agents to use skilllib, so you can ask them
                                  "which skills can you use here?" in any repo
   --json                         Machine-readable output (status list show projects outdated
-                                 usage doctor apply add remove sync update import global move agent-skill install search check plugin)
+                                 usage doctor apply add remove sync update import global agent-skill install search check plugin)
 
 Options: --force (overwrite local edits)  --allow-tracked (link into git-tracked skill folders)  --days N
 `.trim();
