@@ -806,3 +806,17 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("add --jso
     chmodSync(home, 0o755);
   }
 });
+
+test("harnesses --json lists the agents you use and where a new skill goes for them", () => {
+  const before = JSON.parse(cli(tmp, "harnesses", "--json").out);
+  expect(before.agents).toEqual(["claude-code", "codex"]);
+  // Claude Code doesn't read .agents/skills and Codex doesn't read .claude/skills: a copy and a link.
+  expect(before.installDirs).toEqual([".agents/skills", ".claude/skills"]);
+  expect(before.globalDirs).toEqual([join(tmp, ".claude", "skills"), join(tmp, ".agents", "skills")]);
+  expect(before.detected).not.toContain("claude-code");
+
+  const r = cli(tmp, "harnesses", "claude-code", "--json");
+  expect(r.code).toBe(0);
+  expect(r.out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(r.out)).toMatchObject({ agents: ["claude-code"], installDirs: [".claude/skills"] });
+});

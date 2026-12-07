@@ -36,7 +36,7 @@ import { agentSkillDirs, agentSkillState, installAgentSkill, removeAgentSkill } 
 import { scanUsage, summarize, usesByProject, USAGE_DAYS, type UsageSummary } from "./usage.js";
 import { libraryOrigins, machineSkills, skillsLoadedIn } from "./sources.js";
 import { addRoot, discoverProjects, enabledHarnesses, expandHome, keptGlobal, readConfig, removeRoot, setHarnesses, setHidden, setKeepGlobal, visibleProjects } from "./config.js";
-import { harness, HARNESSES, installDirs, onPath, projectDirsInUse, type HarnessId } from "./harnesses.js";
+import { globalInstallDirs, harness, HARNESSES, installDirs, onPath, projectDirsInUse, type HarnessId } from "./harnesses.js";
 import { detailWithGit, findIssues, runFix, usageIssues, type Choice, type Issue } from "./health.js";
 import { installFound, installGlobal, parseInstallSpec, resolveInstallDir, searchSkills, type InstalledSkill, type SkillHit } from "./install.js";
 import { byWeight, checkBrief, freshLabel, libraryFresh, promptTokens, tokenSum, type CheckLever, type CheckRow } from "./check.js";
@@ -954,6 +954,15 @@ export function harnessesCommand(args: Args) {
     success(`Using ${args.positional.join(", ")}`);
   }
   const enabled = enabledHarnesses();
+  // For agents: the ones in use and the ones found here, not all seventy.
+  if (args.json) {
+    return json("harnesses", {
+      agents: enabled,
+      detected: HARNESSES.filter((h) => !enabled.includes(h.id) && h.installed()).map((h) => h.id),
+      installDirs: installDirs(enabled),
+      globalDirs: globalInstallDirs(enabled),
+    });
+  }
   for (const h of HARNESSES) {
     info(`${enabled.includes(h.id) ? green("◉") : dim("○")} ${h.name.padEnd(18)} ${dim(`reads ${h.projectDirs.join(", ")}${h.installed() ? " · detected" : ""}`)}`);
   }
