@@ -48,7 +48,7 @@ plans 006 and 007 were checked against the CLI as it is at `97c3fb0`.
 
 | Plan | Title | Parts | Priority | Effort | Depends on | Status |
 |------|-------|-------|----------|--------|------------|--------|
-| [005](005-run-lock.md) | Two skilllib runs at the same time cannot lose a pin | one part; the failing test first | P1 | M | — | DONE, not merged: PR atralice/skillLib#149 (reviewed 2026-11-23: type check and 462 tests pass; the lost pin went from 15 of 15 rounds to 0 of 15). Branch `advisor/005-run-lock` (2 commits, tip `8de7285`), worktree `.claude/worktrees/agent-ac724ec357f259b86` |
+| [005](005-run-lock.md) | Two skilllib runs at the same time cannot lose a pin | one part; the failing test first | P1 | M | — | DONE: merged 2026-12-07 as `5d59d21` (PR atralice/skillLib#149). Reviewed: type check and 462 tests pass; the lost pin went from 15 of 15 rounds to 0 of 15. The review removed the signal handlers: they held Ctrl-C back |
 | [006](006-global-commands.md) | An agent can add, remove and list global skills from the CLI | one part: `global add`, `global remove`, `--json` for `global`, `keep`, `unkeep` | P1 | M | 005 (soft) | TODO |
 | [007](007-json-for-text-commands.md) | `link`, `tidy`, `restore` and `harnesses` print JSON for agents | A: `harnesses` · B: `restore` · C: `link` · D: `tidy` · E: docs | P2 | M | 005, 006 (order only) | TODO |
 
