@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import * as commands from "./commands.js";
 import { error, isJsonMode, json, setJsonMode } from "./output.js";
 import { refreshAgentSkill } from "./agentSkill.js";
+import { acquireLock, releaseLock } from "./lock.js";
 
 const HELP = `
 skilllib — one library of agent skills, installed per project, visible to every agent you use
@@ -109,6 +110,13 @@ const FLAGS_OF: Record<string, string[]> = {
 
 /** Commands that take no names or paths: run them in the repo they're about (or with --all). */
 const NO_ARGS = new Set(["", "ui", "status", "outdated", "list", "projects", "link", "doctor", "usage", "check", "version"]);
+/**
+ * Commands that change nothing a second run could lose: they don't take the lock. Every other command does, so a
+ * new command is safe before anyone thinks about it. `install` takes it itself, after its download (commands.ts).
+ */
+const NO_LOCK = new Set(["ui", "status", "list", "show", "projects", "outdated", "usage", "check", "search", "install", "version", "help"]);
+/** Commands that only list when they get no argument (`skilllib global`, `skilllib restore`): then they don't wait either. */
+const LISTS_BARE = new Set(["global", "restore", "harnesses", "folders", "agent-skill"]);
 
 async function main() {
   const argv = process.argv.slice(2);
@@ -127,6 +135,15 @@ async function main() {
   if (wrong.length) throw new Error(`skilllib${command ? ` ${command}` : ""} doesn't take ${wrong.join(", ")}`);
   // Nor is a stray word: `status app2` must not quietly show the repo you're in.
   if (NO_ARGS.has(command ?? "") && args.positional.length) throw new Error(`skilllib${command ? ` ${command}` : ""} doesn't take ${args.positional.join(" ")}`);
+  // One run at a time changes skills and pins. A dry run, a plain doctor and a bare listing only read.
+  const lists = LISTS_BARE.has(command ?? "") && !args.positional.length;
+  const reads = NO_LOCK.has(command ?? "") || lists || (command === "doctor" && !args.fix) || args.dryRun;
+  if (command !== undefined && command in FLAGS_OF && !reads) {
+    acquireLock();
+    // No signal handlers: the commands are synchronous, so a handler would hold Ctrl-C back until the work ends.
+    // A run that a signal stops leaves a lock with a dead pid, and the next run takes it over.
+    process.on("exit", releaseLock);
+  }
   // After an upgrade, an installed skilllib skill should describe the CLI that's now installed.
   if (!["--version", "-v", "version", "help", "--help", "-h"].includes(command ?? "")) refreshAgentSkill();
   switch (command) {

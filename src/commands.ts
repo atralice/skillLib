@@ -28,6 +28,7 @@ import { claudeDir, libraryDir, MANIFEST_FILE, PROJECT_SKILLS_DIR, realPath, rea
 import { findProjectRoot, hasPins, isProjectCandidate, knownProjects, personalPinsDir, pinsIn, projectHere, readableRoots, readManifest, rememberProjects } from "./project.js";
 import { isSkillDir, readSkillInfo, skillDirsIn, treeHash } from "./skills.js";
 import { latestVersion } from "./versions.js";
+import { acquireLock, releaseLock } from "./lock.js";
 import { gitInfo, isShared, relativeTo } from "./git.js";
 import { dim, error, green, info, json, red, success, table, tildify, truncate, warn, yellow } from "./output.js";
 import { libraryFor, statusIssues, usableHere } from "./here.js";
@@ -1247,11 +1248,18 @@ export async function install(args: Args) {
         }
         continue;
       }
-      const installed = installFound(resolved.dirs, "owner" in spec ? `${spec.owner}/${spec.repo}` : resolved.source, {
-        force: args.force,
-        global: args.global,
-        allowTracked: args.allowTracked,
-      });
+      // Only now, not during the download (up to two minutes): another run must not wait that long.
+      acquireLock();
+      let installed: InstalledSkill[];
+      try {
+        installed = installFound(resolved.dirs, "owner" in spec ? `${spec.owner}/${spec.repo}` : resolved.source, {
+          force: args.force,
+          global: args.global,
+          allowTracked: args.allowTracked,
+        });
+      } finally {
+        releaseLock();
+      }
       results.push(...installed);
       if (!args.json) {
         for (const row of installed) {
