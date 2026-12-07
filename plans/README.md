@@ -49,8 +49,8 @@ plans 006 and 007 were checked against the CLI as it is at `97c3fb0`.
 | Plan | Title | Parts | Priority | Effort | Depends on | Status |
 |------|-------|-------|----------|--------|------------|--------|
 | [005](005-run-lock.md) | Two skilllib runs at the same time cannot lose a pin | one part; the failing test first | P1 | M | — | DONE: merged 2026-12-07 as `5d59d21` (PR atralice/skillLib#149). Reviewed: type check and 462 tests pass; the lost pin went from 15 of 15 rounds to 0 of 15. The review removed the signal handlers: they held Ctrl-C back |
-| [006](006-global-commands.md) | An agent can add, remove and list global skills from the CLI | one part: `global add`, `global remove`, `--json` for `global`, `keep`, `unkeep` | P1 | M | 005 (soft) | DONE, not merged (reviewed 2026-12-07: type check and 475 tests pass; add, remove, restore and the two refusals tried by hand). Branch `advisor/006-global-commands` |
-| [007](007-json-for-text-commands.md) | `link`, `tidy`, `restore` and `harnesses` print JSON for agents | A: `harnesses` · B: `restore` · C: `link` · D: `tidy` · E: docs | P2 | M | 005, 006 (order only) | TODO |
+| [006](006-global-commands.md) | An agent can add, remove and list global skills from the CLI | one part: `global add`, `global remove`, `--json` for `global`, `keep`, `unkeep` | P1 | M | 005 (soft) | DONE: merged 2026-12-07 as `b903c0c` (PR atralice/skillLib#152). Reviewed: type check and 475 tests pass; add, remove, restore and the two refusals tried by hand |
+| [007](007-json-for-text-commands.md) | `link`, `tidy`, `restore` and `harnesses` print JSON for agents | A: `harnesses` · B: `restore` · C: `link` · D: `tidy` · E: docs | P2 | M | 005, 006 (order only) | DONE, not merged (reviewed 2026-12-07: type check and 486 tests pass; the text output of the four commands is the same as on main; the JSON of each tried by hand). Branch `advisor/007-json-for-text-commands` |
 
 Plan 005 has a table "Decisions for the maintainer" at its top (scope of the
 lock, wait time, which commands take it). Read it before you dispatch the
