@@ -299,10 +299,12 @@ export type HarnessesJson = {
 
 /** `skilllib restore [name] --json`: without a name, what can be put back; with one, what was. */
 export type RestoreJson = {
-  /** Newest first. `from` is where it was, as a label: "library (deleted)" or its folder. */
+  /** Newest first. `from` is where it was, as a label: "library (deleted)" or its folder. `movedAt`: an ISO time in UTC. */
   backups?: { name: string; kind: "trash" | "global-backup" | "tidy-backup" | "edit-backup" | "plugin"; from: string; movedAt: string }[];
   /** Copies moved out together come back together. */
   restored?: { name: string; to: string }[];
+  /** Why a copy did not come back, when others did (the command exits 1). When none came back: `{"error"}`. */
+  failed?: string[];
 };
 
 /** `skilllib link [--all] --json`: one entry per project. */

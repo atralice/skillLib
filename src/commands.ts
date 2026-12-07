@@ -633,7 +633,7 @@ export function restore(args: Args) {
   const backups = [...listBackups(), ...pluginBackups()];
   const name = args.positional[0];
   if (!name) {
-    if (args.json) return json("restore", { backups: backups.map((b) => ({ name: b.name, kind: b.kind, from: backupFrom(b), movedAt: b.movedAt })) });
+    if (args.json) return json("restore", { backups: backups.map((b) => ({ name: b.name, kind: b.kind, from: backupFrom(b), movedAt: b.at })) });
     if (backups.length === 0) return info("Nothing to restore.");
     table(backups.map((b) => ({ Skill: b.name, From: backupFrom(b), Moved: b.movedAt })));
     info(dim("\n→ skilllib restore <name>"));
@@ -651,9 +651,14 @@ export function restore(args: Args) {
       restored.push({ name, to: r.to });
     } else failures.push(r.reason);
   }
-  // A stopping error, as every command's: with --json it's {"error"} on stdout.
-  if (failures.length) throw new Error(`Can't restore ${name}: ${failures.join("; ")}`);
-  if (args.json) json("restore", { restored });
+  // Nothing came back: a stopping error, as every command's (with --json it's {"error"} on stdout).
+  if (failures.length && !restored.length) throw new Error(`Can't restore ${name}: ${failures.join("; ")}`);
+  // Some came back: not all that was asked, so exit 1, but say what was restored.
+  if (failures.length) {
+    error(`Can't restore all of ${name}: ${failures.join("; ")}`);
+    process.exitCode = 1;
+  }
+  if (args.json) json("restore", { restored, ...(failures.length ? { failed: failures } : {}) });
 }
 
 /**
@@ -1179,8 +1184,8 @@ export function tidy(args: Args) {
   let held = 0;
   let changed = 0;
   for (const { label, root, report } of reports) {
-    const result_: TidyJson[number] = { where: label, path: root, changes: [], conflicts: [], skipped: [] };
-    results.push(result_);
+    const out: TidyJson[number] = { where: label, path: root, changes: [], conflicts: [], skipped: [] };
+    results.push(out);
     const plans = report.plans.filter((p) => !names.length || names.includes(p.name));
     const conflicts = report.conflicts.filter((c) => !names.length || names.includes(c.name));
     // A skill you named that tidy has to leave alone isn't done: said below, and the command exits 1.
@@ -1196,12 +1201,12 @@ export function tidy(args: Args) {
       for (const step of result.held) info(`${yellow("!")} ${label} · ${plan.name}: ${args.dryRun ? "would be held" : "held"} back, git would see it: ${describeStep(step, plan.root)}`);
       held += result.held.length;
       changed += result.applied.length;
-      result_.changes.push({ skill: plan.name, applied: result.applied.map((s) => describeStep(s, plan.root)), held: result.held.map((s) => describeStep(s, plan.root)) });
+      out.changes.push({ skill: plan.name, applied: result.applied.map((s) => describeStep(s, plan.root)), held: result.held.map((s) => describeStep(s, plan.root)) });
     }
     // You picked a copy that couldn't win, or named a skill whose copies differ and picked none: not done.
     if (conflicts.length && (args.keep || names.length)) process.exitCode = 1;
     for (const c of conflicts) {
-      result_.conflicts.push({
+      out.conflicts.push({
         skill: c.name,
         copies: c.copies.map((copy) => ({ dir: folderLabel(c.root, copy.dir), runs: copy.runs })),
         ...(c.managed ? { managed: folderLabel(c.root, c.managed) } : {}),
@@ -1216,7 +1221,7 @@ export function tidy(args: Args) {
     }
     for (const s of report.skipped.filter((x) => !names.length || names.includes(x.name))) {
       info(dim(`- ${label} · ${s.name}: skipped, ${s.reason}`));
-      result_.skipped.push({ skill: s.name, reason: s.reason });
+      out.skipped.push({ skill: s.name, reason: s.reason });
     }
   }
   if (args.dryRun) info(dim("\nNothing changed (--dry-run)."));

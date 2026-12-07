@@ -1406,7 +1406,8 @@ export function createSkill(name: string, description: string): { ok: true; dir:
  * copy's local edits, discarded · plugin: a Claude Code plugin skilllib removed
  * (path holds its scope; see plugins.ts)
  */
-export type Backup = { name: string; kind: "trash" | "global-backup" | "tidy-backup" | "edit-backup" | "plugin"; path: string; movedAt: string; from: string };
+/** `movedAt`: local time to the minute, for people. `at`: the same moment as an ISO time in UTC, for `--json`. */
+export type Backup = { name: string; kind: "trash" | "global-backup" | "tidy-backup" | "edit-backup" | "plugin"; path: string; movedAt: string; at: string; from: string };
 
 /** Everything skilllib moved out of the way, newest first. */
 export function listBackups(): Backup[] {
@@ -1416,13 +1417,14 @@ export function listBackups(): Backup[] {
       if (!existsSync(dir)) return [];
       const index = readBackupIndex(kind);
       return readdirSync(dir).flatMap((entry): Backup[] => {
-        const match = entry.match(/^(.*)-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-\d{3}Z$/);
+        const match = entry.match(/^(.*)-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z$/);
         if (!match) return [];
         const name = match[1]!;
         // No index entry (an older skilllib, or a lost index): the library (where a trashed repo copy also lands
         // harmlessly: it loads nowhere) and the global folder are safe guesses; other backups aren't restored by guessing.
         const from = index[entry] ?? (kind === "trash" ? librarySkillDir(name) : kind === "global-backup" ? join(claudeDir(), "skills", name) : "");
-        return [{ name, kind, path: join(dir, entry), movedAt: localStamp(Date.parse(`${match[2]}T${match[3]}:${match[4]}:${match[5]}Z`)), from }];
+        const at = `${match[2]}T${match[3]}:${match[4]}:${match[5]}.${match[6]}Z`;
+        return [{ name, kind, path: join(dir, entry), movedAt: localStamp(Date.parse(at)), at, from }];
       });
     })
     // By the entry's full timestamp (movedAt shows minutes only): `restore <name>` takes the newest.

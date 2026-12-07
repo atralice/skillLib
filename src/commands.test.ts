@@ -488,7 +488,7 @@ describe("round 2: what agents rely on", () => {
     expect(existsSync(join(tmp, ".agents", "skills", "mine", "SKILL.md"))).toBe(true);
   });
 
-  test("restore where something is already back: a stopping error, as JSON on stdout, and what's there stays", () => {
+  test("restore where something is already back: exit 1, the JSON says what came back and what didn't, and what's there stays", () => {
     mkdirSync(join(tmp, ".agents", "skills", "mine"), { recursive: true });
     writeFileSync(join(tmp, ".agents", "skills", "mine", "SKILL.md"), "---\ndescription: d\n---\nbody\n");
     const web = join(tmp, "code", "web");
@@ -498,7 +498,8 @@ describe("round 2: what agents rely on", () => {
     writeFileSync(join(tmp, ".agents", "skills", "mine", "SKILL.md"), "new\n");
     const r = cli(web, "restore", "mine", "--json");
     expect(r.code).toBe(1);
-    expect(JSON.parse(r.out).error).toContain("Can't restore mine");
+    // The link for Claude Code came back; the real copy's place is taken.
+    expect(JSON.parse(r.out)).toEqual({ restored: [{ name: "mine", to: join(tmp, ".claude", "skills", "mine") }], failed: ["mine already exists there"] });
     expect(readFileSync(join(tmp, ".agents", "skills", "mine", "SKILL.md"), "utf-8")).toBe("new\n");
   });
 });
@@ -828,11 +829,36 @@ test("restore --json lists what can be put back, and then says where it put it",
   expect(cli(repo, "global", "move", "mine", "--to", repo).code).toBe(0);
   const listed = JSON.parse(cli(repo, "restore", "--json").out);
   expect(listed.backups).toEqual([expect.objectContaining({ name: "mine", kind: "global-backup", from: "~/.claude/skills" })]);
+  // An ISO time in UTC, to the millisecond: an agent can sort it and knows its zone.
+  expect(listed.backups[0].movedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  expect(Math.abs(Date.now() - Date.parse(listed.backups[0].movedAt))).toBeLessThan(60_000);
 
   const r = cli(repo, "restore", "mine", "--json");
   expect(r.code).toBe(0);
   expect(JSON.parse(r.out)).toEqual({ restored: [{ name: "mine", to: join(tmp, ".claude", "skills", "mine") }] });
   expect(JSON.parse(cli(repo, "restore", "--json").out)).toEqual({ backups: [] });
+});
+
+test.skipIf(process.platform === "win32")("restore --json of copies moved together says which came back when one could not, and exits 1", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  // A global skill with a link for Codex: moving it out backs up both, as one move.
+  mkdirSync(join(tmp, ".claude", "skills", "pair"), { recursive: true });
+  writeFileSync(join(tmp, ".claude", "skills", "pair", "SKILL.md"), "---\ndescription: d\n---\nbody\n");
+  mkdirSync(join(tmp, ".agents", "skills"), { recursive: true });
+  symlinkSync(join(tmp, ".claude", "skills", "pair"), join(tmp, ".agents", "skills", "pair"));
+  expect(cli(repo, "global", "move", "pair", "--to", repo).code).toBe(0);
+  // Something else takes the place of the link before the restore.
+  mkdirSync(join(tmp, ".agents", "skills", "pair"), { recursive: true });
+
+  const r = cli(repo, "restore", "pair", "--json");
+  expect(r.code).toBe(1);
+  expect(r.out.trim().split("\n")).toHaveLength(1);
+  const out = JSON.parse(r.out);
+  expect(out.restored).toEqual([{ name: "pair", to: join(tmp, ".claude", "skills", "pair") }]);
+  expect(out.failed).toHaveLength(1);
+  expect(out.failed[0]).toContain("already exists");
+  expect(existsSync(join(tmp, ".claude", "skills", "pair", "SKILL.md"))).toBe(true);
 });
 
 test.skipIf(process.platform === "win32")("link --json names the skills it linked and the folders the links went in", () => {
