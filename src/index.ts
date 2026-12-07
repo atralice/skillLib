@@ -140,13 +140,9 @@ async function main() {
   const reads = NO_LOCK.has(command ?? "") || lists || (command === "doctor" && !args.fix) || args.dryRun;
   if (command !== undefined && command in FLAGS_OF && !reads) {
     acquireLock();
+    // No signal handlers: the commands are synchronous, so a handler would hold Ctrl-C back until the work ends.
+    // A run that a signal stops leaves a lock with a dead pid, and the next run takes it over.
     process.on("exit", releaseLock);
-    // A signal ends the process without "exit": give the lock back first.
-    for (const signal of ["SIGINT", "SIGTERM"] as const)
-      process.on(signal, () => {
-        releaseLock();
-        process.exit(130);
-      });
   }
   // After an upgrade, an installed skilllib skill should describe the CLI that's now installed.
   if (!["--version", "-v", "version", "help", "--help", "-h"].includes(command ?? "")) refreshAgentSkill();
