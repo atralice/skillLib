@@ -472,13 +472,9 @@ const LISTS_BARE = new Set(["global", "restore", "harnesses", "folders", "agent-
   const reads = NO_LOCK.has(command ?? "") || lists || (command === "doctor" && !args.fix) || args.dryRun;
   if (command !== undefined && command in FLAGS_OF && !reads) {
     acquireLock();
+    // No signal handlers: the commands are synchronous, so a handler would hold Ctrl-C back until the work ends.
+    // A run that a signal stops leaves a lock with a dead pid, and the next run takes it over.
     process.on("exit", releaseLock);
-    // A signal ends the process without "exit": give the lock back first.
-    for (const signal of ["SIGINT", "SIGTERM"] as const)
-      process.on(signal, () => {
-        releaseLock();
-        process.exit(130);
-      });
   }
 ```
 
@@ -591,7 +587,7 @@ Commit the README (commit 2).
 - [ ] `pnpm test` exits 0 with `0 fail`; the five tests of `src/lock.test.ts` pass
 - [ ] `bun test --timeout 20000 src/lock.test.ts` passes three times in a row (the first test is about timing)
 - [ ] `grep -c "acquireLock()" src/index.ts src/commands.ts` → `1` for each file
-- [ ] `grep -rn "lock.js" src/tui` → no matches
+- [ ] `grep -rn 'from "\./lock\.js"' src/tui` → no matches (a plain `lock.js` also matches the text `skills-lock.json`)
 - [ ] `git status --short` lists only the five in-scope files (and `plans/`)
 - [ ] `plans/README.md` status row updated
 
@@ -630,5 +626,9 @@ Stop and report if:
   first.
 - A lock older than 10 minutes counts as left over. No command should run
   that long. `doctor --fix` over many repos is the slowest one.
+- **Do not add handlers for `SIGINT` or `SIGTERM`.** The first version of this
+  plan had them. The commands are synchronous, so a handler runs only when
+  the work ends, and Ctrl-C did not stop a command (found in the review of
+  PR atralice/skillLib#149, 2026-12-07).
 - Reviewer: check that no path holds the lock during a network call, and that
   `--json` still prints exactly one line when the wait times out.
