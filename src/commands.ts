@@ -41,7 +41,7 @@ import { detailWithGit, findIssues, runFix, usageIssues, type Choice, type Issue
 import { installFound, installGlobal, parseInstallSpec, resolveInstallDir, searchSkills, type InstalledSkill, type SkillHit } from "./install.js";
 import { byWeight, checkBrief, freshLabel, libraryFresh, promptTokens, tokenSum, type CheckLever, type CheckRow } from "./check.js";
 import { cursorPlugins, installedPlugins, pluginBackups, pluginNameOf, restorePlugin, setPluginOn, type InstalledPlugin } from "./plugins.js";
-import type { AllChangesJson, ApplyJson, ChangeJson, CheckJson, DoctorJson, GlobalAddJson, GlobalJson, GlobalMoveJson, GlobalRemoveJson, ImportJson, InstallJson, LinkJson, OutdatedJson, PluginJson, ProjectsJson, UsageJson } from "./json.js";
+import type { AllChangesJson, ApplyJson, ChangeJson, CheckJson, DoctorJson, GlobalAddJson, GlobalJson, GlobalMoveJson, GlobalRemoveJson, ImportJson, InstallJson, LinkJson, OutdatedJson, PluginJson, ProjectsJson, TidyJson, UsageJson } from "./json.js";
 import { moveGlobalSkills, removeGlobalSkills } from "./move.js";
 import { applyTidy, describeStep, folderLabel, foldersOf, gitVisibleSteps, planGlobalTidy, planProjectTidy, type TidyReport } from "./tidy.js";
 
@@ -1171,13 +1171,16 @@ export function tidy(args: Args) {
   if (problems.length) {
     throw new Error(problems.join("\n"));
   }
-  const reports: { label: string; report: TidyReport }[] = targets.map((root) =>
-    root === null ? { label: "global folders", report: planGlobalTidy({ keep: keepFor(null) }) } : { label: basename(root), report: planProjectTidy(root, { keep: keepFor(root) }) },
+  const reports: { label: string; root: string | null; report: TidyReport }[] = targets.map((root) =>
+    root === null ? { label: "global folders", root, report: planGlobalTidy({ keep: keepFor(null) }) } : { label: basename(root), root, report: planProjectTidy(root, { keep: keepFor(root) }) },
   );
+  const results: TidyJson = [];
 
   let held = 0;
   let changed = 0;
-  for (const { label, report } of reports) {
+  for (const { label, root, report } of reports) {
+    const result_: TidyJson[number] = { where: label, path: root, changes: [], conflicts: [], skipped: [] };
+    results.push(result_);
     const plans = report.plans.filter((p) => !names.length || names.includes(p.name));
     const conflicts = report.conflicts.filter((c) => !names.length || names.includes(c.name));
     // A skill you named that tidy has to leave alone isn't done: said below, and the command exits 1.
@@ -1193,10 +1196,16 @@ export function tidy(args: Args) {
       for (const step of result.held) info(`${yellow("!")} ${label} · ${plan.name}: ${args.dryRun ? "would be held" : "held"} back, git would see it: ${describeStep(step, plan.root)}`);
       held += result.held.length;
       changed += result.applied.length;
+      result_.changes.push({ skill: plan.name, applied: result.applied.map((s) => describeStep(s, plan.root)), held: result.held.map((s) => describeStep(s, plan.root)) });
     }
     // You picked a copy that couldn't win, or named a skill whose copies differ and picked none: not done.
     if (conflicts.length && (args.keep || names.length)) process.exitCode = 1;
     for (const c of conflicts) {
+      result_.conflicts.push({
+        skill: c.name,
+        copies: c.copies.map((copy) => ({ dir: folderLabel(c.root, copy.dir), runs: copy.runs })),
+        ...(c.managed ? { managed: folderLabel(c.root, c.managed) } : {}),
+      });
       warn(`${label} · ${c.name}: the copies differ`);
       for (const copy of c.copies) {
         const runs = copy.runs.map((id) => harness(id).name);
@@ -1205,7 +1214,10 @@ export function tidy(args: Args) {
       const pick = folderLabel(c.root, c.managed ?? c.copies[0]!.dir);
       info(dim(`    keep one: skilllib tidy ${c.name}${args.global ? " --global" : ""} --keep ${pick}`));
     }
-    for (const s of report.skipped.filter((x) => !names.length || names.includes(x.name))) info(dim(`- ${label} · ${s.name}: skipped, ${s.reason}`));
+    for (const s of report.skipped.filter((x) => !names.length || names.includes(x.name))) {
+      info(dim(`- ${label} · ${s.name}: skipped, ${s.reason}`));
+      result_.skipped.push({ skill: s.name, reason: s.reason });
+    }
   }
   if (args.dryRun) info(dim("\nNothing changed (--dry-run)."));
   else if (changed) info(dim(`\nReplaced copies are in ${tildify(join(skilllibHome(), "tidy-backup"))}; \`skilllib restore\` puts them back.`));
@@ -1214,6 +1226,7 @@ export function tidy(args: Args) {
     process.exitCode = 1;
     info(dim(`${held} change${held === 1 ? "" : "s"} held back because git would see them. Re-run with --allow-git to make them.`));
   }
+  if (args.json) json("tidy", results);
 }
 
 /** Show, install or remove the skill that lets your agents use skilllib. */

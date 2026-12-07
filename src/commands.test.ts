@@ -850,3 +850,52 @@ test.skipIf(process.platform === "win32")("link --json names the skills it linke
   // Nothing left to link: an empty list, and still exit 0.
   expect(JSON.parse(cli(repo, "link", "--json").out)).toEqual([{ project: "web", path: repo, linked: [] }]);
 });
+
+test.skipIf(process.platform === "win32")("tidy --json says what a dry run would change, then what the real run changed", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  // The same skill as two real copies: one folder for each agent.
+  for (const dir of [".claude/skills", ".agents/skills"]) {
+    mkdirSync(join(repo, dir, "twice"), { recursive: true });
+    writeFileSync(join(repo, dir, "twice", "SKILL.md"), "---\ndescription: d\n---\nbody\n");
+  }
+
+  const dry = cli(repo, "tidy", "--dry-run", "--json");
+  expect(dry.code).toBe(0);
+  expect(dry.out.trim().split("\n")).toHaveLength(1);
+  const [plan] = JSON.parse(dry.out);
+  expect(plan).toMatchObject({ where: "web", path: repo, conflicts: [], changes: [{ skill: "twice", held: [] }] });
+  expect(plan.changes[0].applied).toHaveLength(1);
+  // A dry run changes nothing: both are still real folders.
+  expect(lstatSync(join(repo, ".claude", "skills", "twice")).isSymbolicLink()).toBe(false);
+  expect(lstatSync(join(repo, ".agents", "skills", "twice")).isSymbolicLink()).toBe(false);
+
+  const real = cli(repo, "tidy", "--json");
+  expect(real.code).toBe(0);
+  expect(JSON.parse(real.out)[0].changes).toEqual(plan.changes);
+  const links = [".claude/skills", ".agents/skills"].filter((dir) => lstatSync(join(repo, dir, "twice")).isSymbolicLink());
+  expect(links).toHaveLength(1);
+});
+
+test("tidy --json lists copies that differ as a conflict, with the agents that run each", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  for (const [dir, body] of [[".claude/skills", "one"], [".agents/skills", "two"]] as const) {
+    mkdirSync(join(repo, dir, "twice"), { recursive: true });
+    writeFileSync(join(repo, dir, "twice", "SKILL.md"), `---\ndescription: d\n---\n${body}\n`);
+  }
+  const r = cli(repo, "tidy", "--json");
+  // No name and no --keep: the conflict is reported, and nothing was asked that wasn't done.
+  expect(r.code).toBe(0);
+  const [report] = JSON.parse(r.out);
+  expect(report.changes).toEqual([]);
+  expect(report.conflicts).toEqual([
+    {
+      skill: "twice",
+      copies: expect.arrayContaining([
+        { dir: ".claude/skills", runs: ["claude-code"] },
+        { dir: ".agents/skills", runs: ["codex"] },
+      ]),
+    },
+  ]);
+});
