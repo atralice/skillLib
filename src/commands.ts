@@ -633,6 +633,7 @@ export function restore(args: Args) {
   const backups = [...listBackups(), ...pluginBackups()];
   const name = args.positional[0];
   if (!name) {
+    if (args.json) return json("restore", { backups: backups.map((b) => ({ name: b.name, kind: b.kind, from: backupFrom(b), movedAt: b.movedAt })) });
     if (backups.length === 0) return info("Nothing to restore.");
     table(backups.map((b) => ({ Skill: b.name, From: backupFrom(b), Moved: b.movedAt })));
     info(dim("\n→ skilllib restore <name>"));
@@ -642,13 +643,17 @@ export function restore(args: Args) {
   if (!newest) throw new Error(`No backup named ${name} (skilllib restore lists them; a skill removed from a repo that your library has comes back with skilllib add ${name})`);
   // Copies moved out in one go come back together.
   const failures: string[] = [];
+  const restored: { name: string; to: string }[] = [];
   for (const backup of movedTogether(backups, newest)) {
     const r = backup.kind === "plugin" ? restorePlugin(backup) : restoreBackup(backup);
-    if (r.ok) success(`Restored ${name} to ${tildify(r.to)}`);
-    else failures.push(r.reason);
+    if (r.ok) {
+      success(`Restored ${name} to ${tildify(r.to)}`);
+      restored.push({ name, to: r.to });
+    } else failures.push(r.reason);
   }
   // A stopping error, as every command's: with --json it's {"error"} on stdout.
   if (failures.length) throw new Error(`Can't restore ${name}: ${failures.join("; ")}`);
+  if (args.json) json("restore", { restored });
 }
 
 /**

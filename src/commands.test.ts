@@ -820,3 +820,17 @@ test("harnesses --json lists the agents you use and where a new skill goes for t
   expect(r.out.trim().split("\n")).toHaveLength(1);
   expect(JSON.parse(r.out)).toMatchObject({ agents: ["claude-code"], installDirs: [".claude/skills"] });
 });
+
+test("restore --json lists what can be put back, and then says where it put it", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  // Moving the global skill into the repo leaves its global copy in the backups.
+  expect(cli(repo, "global", "move", "mine", "--to", repo).code).toBe(0);
+  const listed = JSON.parse(cli(repo, "restore", "--json").out);
+  expect(listed.backups).toEqual([expect.objectContaining({ name: "mine", kind: "global-backup", from: "~/.claude/skills" })]);
+
+  const r = cli(repo, "restore", "mine", "--json");
+  expect(r.code).toBe(0);
+  expect(JSON.parse(r.out)).toEqual({ restored: [{ name: "mine", to: join(tmp, ".claude", "skills", "mine") }] });
+  expect(JSON.parse(cli(repo, "restore", "--json").out)).toEqual({ backups: [] });
+});
