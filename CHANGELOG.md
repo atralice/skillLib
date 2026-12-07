@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.15.1](https://github.com/atralice/skillLib/compare/v1.15.0...v1.15.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* two skilllib runs at the same time no longer lose a pin ([#149](https://github.com/atralice/skillLib/issues/149)) ([5d59d21](https://github.com/atralice/skillLib/commit/5d59d21d68565ca8e466d0daef730d924f0e7d46))
+
 ## [1.15.0](https://github.com/atralice/skillLib/compare/v1.14.0...v1.15.0) (2026-11-11)
 
 
