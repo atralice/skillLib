@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.16.0](https://github.com/atralice/skillLib/compare/v1.15.1...v1.16.0) (2026-12-08)
+
+
+### Features
+
+* global add and global remove, and --json for the global listing ([#152](https://github.com/atralice/skillLib/issues/152)) ([b903c0c](https://github.com/atralice/skillLib/commit/b903c0ce54459b315a54bc5fee164dfe43ec3248))
+* link, tidy, restore and harnesses print JSON for agents ([#154](https://github.com/atralice/skillLib/issues/154)) ([f9f7ea6](https://github.com/atralice/skillLib/commit/f9f7ea66409826b1a7804a32fdf0aeb6bf02b8a1))
+
 ## [1.15.1](https://github.com/atralice/skillLib/compare/v1.15.0...v1.15.1) (2026-12-07)
 
 
