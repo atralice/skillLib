@@ -437,6 +437,7 @@ export function pluginBackups(): Backup[] {
     // Project and local installs go back into their project.
     path: r.projectPath ? `${r.scope}:${r.projectPath}` : r.scope,
     movedAt: localStamp(Date.parse(r.at)),
+    at: r.at,
     from: r.id,
   }));
 }

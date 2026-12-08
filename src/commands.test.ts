@@ -488,7 +488,7 @@ describe("round 2: what agents rely on", () => {
     expect(existsSync(join(tmp, ".agents", "skills", "mine", "SKILL.md"))).toBe(true);
   });
 
-  test("restore where something is already back: a stopping error, as JSON on stdout, and what's there stays", () => {
+  test("restore where something is already back: exit 1, the JSON says what came back and what didn't, and what's there stays", () => {
     mkdirSync(join(tmp, ".agents", "skills", "mine"), { recursive: true });
     writeFileSync(join(tmp, ".agents", "skills", "mine", "SKILL.md"), "---\ndescription: d\n---\nbody\n");
     const web = join(tmp, "code", "web");
@@ -498,7 +498,8 @@ describe("round 2: what agents rely on", () => {
     writeFileSync(join(tmp, ".agents", "skills", "mine", "SKILL.md"), "new\n");
     const r = cli(web, "restore", "mine", "--json");
     expect(r.code).toBe(1);
-    expect(JSON.parse(r.out).error).toContain("Can't restore mine");
+    // The link for Claude Code came back; the real copy's place is taken.
+    expect(JSON.parse(r.out)).toEqual({ restored: [{ name: "mine", to: join(tmp, ".claude", "skills", "mine") }], failed: ["mine already exists there"] });
     expect(readFileSync(join(tmp, ".agents", "skills", "mine", "SKILL.md"), "utf-8")).toBe("new\n");
   });
 });
@@ -805,4 +806,122 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("add --jso
   } finally {
     chmodSync(home, 0o755);
   }
+});
+
+test("harnesses --json lists the agents you use and where a new skill goes for them", () => {
+  const before = JSON.parse(cli(tmp, "harnesses", "--json").out);
+  expect(before.agents).toEqual(["claude-code", "codex"]);
+  // Claude Code doesn't read .agents/skills and Codex doesn't read .claude/skills: a copy and a link.
+  expect(before.installDirs).toEqual([".agents/skills", ".claude/skills"]);
+  expect(before.globalDirs).toEqual([join(tmp, ".claude", "skills"), join(tmp, ".agents", "skills")]);
+  expect(before.detected).not.toContain("claude-code");
+
+  const r = cli(tmp, "harnesses", "claude-code", "--json");
+  expect(r.code).toBe(0);
+  expect(r.out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(r.out)).toMatchObject({ agents: ["claude-code"], installDirs: [".claude/skills"] });
+});
+
+test("restore --json lists what can be put back, and then says where it put it", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  // Moving the global skill into the repo leaves its global copy in the backups.
+  expect(cli(repo, "global", "move", "mine", "--to", repo).code).toBe(0);
+  const listed = JSON.parse(cli(repo, "restore", "--json").out);
+  expect(listed.backups).toEqual([expect.objectContaining({ name: "mine", kind: "global-backup", from: "~/.claude/skills" })]);
+  // An ISO time in UTC, to the millisecond: an agent can sort it and knows its zone.
+  expect(listed.backups[0].movedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  expect(Math.abs(Date.now() - Date.parse(listed.backups[0].movedAt))).toBeLessThan(60_000);
+
+  const r = cli(repo, "restore", "mine", "--json");
+  expect(r.code).toBe(0);
+  expect(JSON.parse(r.out)).toEqual({ restored: [{ name: "mine", to: join(tmp, ".claude", "skills", "mine") }] });
+  expect(JSON.parse(cli(repo, "restore", "--json").out)).toEqual({ backups: [] });
+});
+
+test.skipIf(process.platform === "win32")("restore --json of copies moved together says which came back when one could not, and exits 1", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  // A global skill with a link for Codex: moving it out backs up both, as one move.
+  mkdirSync(join(tmp, ".claude", "skills", "pair"), { recursive: true });
+  writeFileSync(join(tmp, ".claude", "skills", "pair", "SKILL.md"), "---\ndescription: d\n---\nbody\n");
+  mkdirSync(join(tmp, ".agents", "skills"), { recursive: true });
+  symlinkSync(join(tmp, ".claude", "skills", "pair"), join(tmp, ".agents", "skills", "pair"));
+  expect(cli(repo, "global", "move", "pair", "--to", repo).code).toBe(0);
+  // Something else takes the place of the link before the restore.
+  mkdirSync(join(tmp, ".agents", "skills", "pair"), { recursive: true });
+
+  const r = cli(repo, "restore", "pair", "--json");
+  expect(r.code).toBe(1);
+  expect(r.out.trim().split("\n")).toHaveLength(1);
+  const out = JSON.parse(r.out);
+  expect(out.restored).toEqual([{ name: "pair", to: join(tmp, ".claude", "skills", "pair") }]);
+  expect(out.failed).toHaveLength(1);
+  expect(out.failed[0]).toContain("already exists");
+  expect(existsSync(join(tmp, ".claude", "skills", "pair", "SKILL.md"))).toBe(true);
+});
+
+test.skipIf(process.platform === "win32")("link --json names the skills it linked and the folders the links went in", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  expect(cli(repo, "add", "alpha").code).toBe(0);
+  // Claude Code's link goes missing: only Codex can use alpha now.
+  rmSync(join(repo, ".claude", "skills", "alpha"), { recursive: true, force: true });
+
+  const r = cli(repo, "link", "--json");
+  expect(r.code).toBe(0);
+  expect(r.out.trim().split("\n")).toHaveLength(1);
+  expect(JSON.parse(r.out)).toEqual([{ project: "web", path: repo, linked: [{ name: "alpha", into: [".claude/skills"] }] }]);
+  expect(lstatSync(join(repo, ".claude", "skills", "alpha")).isSymbolicLink()).toBe(true);
+  // Nothing left to link: an empty list, and still exit 0.
+  expect(JSON.parse(cli(repo, "link", "--json").out)).toEqual([{ project: "web", path: repo, linked: [] }]);
+});
+
+test.skipIf(process.platform === "win32")("tidy --json says what a dry run would change, then what the real run changed", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  // The same skill as two real copies: one folder for each agent.
+  for (const dir of [".claude/skills", ".agents/skills"]) {
+    mkdirSync(join(repo, dir, "twice"), { recursive: true });
+    writeFileSync(join(repo, dir, "twice", "SKILL.md"), "---\ndescription: d\n---\nbody\n");
+  }
+
+  const dry = cli(repo, "tidy", "--dry-run", "--json");
+  expect(dry.code).toBe(0);
+  expect(dry.out.trim().split("\n")).toHaveLength(1);
+  const [plan] = JSON.parse(dry.out);
+  expect(plan).toMatchObject({ where: "web", path: repo, conflicts: [], changes: [{ skill: "twice", held: [] }] });
+  expect(plan.changes[0].applied).toHaveLength(1);
+  // A dry run changes nothing: both are still real folders.
+  expect(lstatSync(join(repo, ".claude", "skills", "twice")).isSymbolicLink()).toBe(false);
+  expect(lstatSync(join(repo, ".agents", "skills", "twice")).isSymbolicLink()).toBe(false);
+
+  const real = cli(repo, "tidy", "--json");
+  expect(real.code).toBe(0);
+  expect(JSON.parse(real.out)[0].changes).toEqual(plan.changes);
+  const links = [".claude/skills", ".agents/skills"].filter((dir) => lstatSync(join(repo, dir, "twice")).isSymbolicLink());
+  expect(links).toHaveLength(1);
+});
+
+test("tidy --json lists copies that differ as a conflict, with the agents that run each", () => {
+  const repo = join(tmp, "code", "web");
+  mkdirSync(join(repo, ".git"), { recursive: true });
+  for (const [dir, body] of [[".claude/skills", "one"], [".agents/skills", "two"]] as const) {
+    mkdirSync(join(repo, dir, "twice"), { recursive: true });
+    writeFileSync(join(repo, dir, "twice", "SKILL.md"), `---\ndescription: d\n---\n${body}\n`);
+  }
+  const r = cli(repo, "tidy", "--json");
+  // No name and no --keep: the conflict is reported, and nothing was asked that wasn't done.
+  expect(r.code).toBe(0);
+  const [report] = JSON.parse(r.out);
+  expect(report.changes).toEqual([]);
+  expect(report.conflicts).toEqual([
+    {
+      skill: "twice",
+      copies: expect.arrayContaining([
+        { dir: ".claude/skills", runs: ["claude-code"] },
+        { dir: ".agents/skills", runs: ["codex"] },
+      ]),
+    },
+  ]);
 });

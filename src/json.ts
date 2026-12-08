@@ -284,3 +284,53 @@ export type HelpJson = { help: string };
 
 /** `skilllib --version --json`: the version, as a JSON string. */
 export type VersionJson = string;
+
+/** `skilllib harnesses [id...] --json`: the agents you use, after any change. */
+export type HarnessesJson = {
+  /** The agents skilllib installs for. */
+  agents: HarnessId[];
+  /** Agents found on this machine that you don't use. */
+  detected: HarnessId[];
+  /** Project folders a skill you add goes in: the real copy first, then its links. */
+  installDirs: string[];
+  /** The same for a global skill, as full paths. */
+  globalDirs: string[];
+};
+
+/** `skilllib restore [name] --json`: without a name, what can be put back; with one, what was. */
+export type RestoreJson = {
+  /** Newest first. `from` is where it was, as a label: "library (deleted)" or its folder. `movedAt`: an ISO time in UTC. */
+  backups?: { name: string; kind: "trash" | "global-backup" | "tidy-backup" | "edit-backup" | "plugin"; from: string; movedAt: string }[];
+  /** Copies moved out together come back together. */
+  restored?: { name: string; to: string }[];
+  /** Why a copy did not come back, when others did (the command exits 1). When none came back: `{"error"}`. */
+  failed?: string[];
+};
+
+/** `skilllib link [--all] --json`: one entry per project. */
+export type LinkJson = {
+  project: string;
+  path: string;
+  /** Skills that got links, and the folders the links are in. */
+  linked: { name: string; into: string[] }[];
+  /** Folders git tracks: no link was added there. `--allow-tracked` adds it. */
+  blocked?: string[];
+  /** Skills kept out of folders git tracks, because git doesn't have their real copy: commit them first. */
+  uncommitted?: string[];
+  /** Something else is where a link goes (a file, or another copy). */
+  inTheWay?: string[];
+}[];
+
+/** `skilllib tidy [--all|--global] [--dry-run] --json`: one entry per project, or one for the global folders. */
+export type TidyJson = {
+  /** The project's name, or "global folders". */
+  where: string;
+  /** The project's folder; null for the global folders. */
+  path: string | null;
+  /** Per skill: what was done (with --dry-run: what would be), and what was held back because git would see it (--allow-git makes those). */
+  changes: { skill: string; applied: string[]; held: string[] }[];
+  /** Copies that differ: the user picks one with `skilllib tidy <skill> --keep <dir>`. `runs`: the agents that run that copy. */
+  conflicts: { skill: string; copies: { dir: string; runs: HarnessId[] }[]; managed?: string }[];
+  /** Skills tidy leaves alone, and why. */
+  skipped: { skill: string; reason: string }[];
+}[];

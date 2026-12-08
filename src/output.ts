@@ -24,6 +24,10 @@ import type {
   PluginJson,
   HelpJson,
   VersionJson,
+  HarnessesJson,
+  RestoreJson,
+  LinkJson,
+  TidyJson,
 } from "./json.js";
 
 let jsonMode = false;
@@ -62,6 +66,10 @@ type JsonOutputs = {
   check: CheckJson;
   plugin: PluginJson;
   "agent-skill": AgentSkillJson;
+  harnesses: HarnessesJson;
+  restore: RestoreJson;
+  link: LinkJson;
+  tidy: TidyJson;
   help: HelpJson;
   version: VersionJson;
   /** Any command that fails: exit code 1, and the reason (also on stderr). */

@@ -36,12 +36,12 @@ import { agentSkillDirs, agentSkillState, installAgentSkill, removeAgentSkill } 
 import { scanUsage, summarize, usesByProject, USAGE_DAYS, type UsageSummary } from "./usage.js";
 import { libraryOrigins, machineSkills, skillsLoadedIn } from "./sources.js";
 import { addRoot, discoverProjects, enabledHarnesses, expandHome, keptGlobal, readConfig, removeRoot, setHarnesses, setHidden, setKeepGlobal, visibleProjects } from "./config.js";
-import { harness, HARNESSES, installDirs, onPath, projectDirsInUse, type HarnessId } from "./harnesses.js";
+import { globalInstallDirs, harness, HARNESSES, installDirs, onPath, projectDirsInUse, type HarnessId } from "./harnesses.js";
 import { detailWithGit, findIssues, runFix, usageIssues, type Choice, type Issue } from "./health.js";
 import { installFound, installGlobal, parseInstallSpec, resolveInstallDir, searchSkills, type InstalledSkill, type SkillHit } from "./install.js";
 import { byWeight, checkBrief, freshLabel, libraryFresh, promptTokens, tokenSum, type CheckLever, type CheckRow } from "./check.js";
 import { cursorPlugins, installedPlugins, pluginBackups, pluginNameOf, restorePlugin, setPluginOn, type InstalledPlugin } from "./plugins.js";
-import type { AllChangesJson, ApplyJson, ChangeJson, CheckJson, DoctorJson, GlobalAddJson, GlobalJson, GlobalMoveJson, GlobalRemoveJson, ImportJson, InstallJson, OutdatedJson, PluginJson, ProjectsJson, UsageJson } from "./json.js";
+import type { AllChangesJson, ApplyJson, ChangeJson, CheckJson, DoctorJson, GlobalAddJson, GlobalJson, GlobalMoveJson, GlobalRemoveJson, ImportJson, InstallJson, LinkJson, OutdatedJson, PluginJson, ProjectsJson, TidyJson, UsageJson } from "./json.js";
 import { moveGlobalSkills, removeGlobalSkills } from "./move.js";
 import { applyTidy, describeStep, folderLabel, foldersOf, gitVisibleSteps, planGlobalTidy, planProjectTidy, type TidyReport } from "./tidy.js";
 
@@ -633,6 +633,7 @@ export function restore(args: Args) {
   const backups = [...listBackups(), ...pluginBackups()];
   const name = args.positional[0];
   if (!name) {
+    if (args.json) return json("restore", { backups: backups.map((b) => ({ name: b.name, kind: b.kind, from: backupFrom(b), movedAt: b.at })) });
     if (backups.length === 0) return info("Nothing to restore.");
     table(backups.map((b) => ({ Skill: b.name, From: backupFrom(b), Moved: b.movedAt })));
     info(dim("\n→ skilllib restore <name>"));
@@ -642,13 +643,22 @@ export function restore(args: Args) {
   if (!newest) throw new Error(`No backup named ${name} (skilllib restore lists them; a skill removed from a repo that your library has comes back with skilllib add ${name})`);
   // Copies moved out in one go come back together.
   const failures: string[] = [];
+  const restored: { name: string; to: string }[] = [];
   for (const backup of movedTogether(backups, newest)) {
     const r = backup.kind === "plugin" ? restorePlugin(backup) : restoreBackup(backup);
-    if (r.ok) success(`Restored ${name} to ${tildify(r.to)}`);
-    else failures.push(r.reason);
+    if (r.ok) {
+      success(`Restored ${name} to ${tildify(r.to)}`);
+      restored.push({ name, to: r.to });
+    } else failures.push(r.reason);
   }
-  // A stopping error, as every command's: with --json it's {"error"} on stdout.
-  if (failures.length) throw new Error(`Can't restore ${name}: ${failures.join("; ")}`);
+  // Nothing came back: a stopping error, as every command's (with --json it's {"error"} on stdout).
+  if (failures.length && !restored.length) throw new Error(`Can't restore ${name}: ${failures.join("; ")}`);
+  // Some came back: not all that was asked, so exit 1, but say what was restored.
+  if (failures.length) {
+    error(`Can't restore all of ${name}: ${failures.join("; ")}`);
+    process.exitCode = 1;
+  }
+  if (args.json) json("restore", { restored, ...(failures.length ? { failed: failures } : {}) });
 }
 
 /**
@@ -954,6 +964,15 @@ export function harnessesCommand(args: Args) {
     success(`Using ${args.positional.join(", ")}`);
   }
   const enabled = enabledHarnesses();
+  // For agents: the ones in use and the ones found here, not all seventy.
+  if (args.json) {
+    return json("harnesses", {
+      agents: enabled,
+      detected: HARNESSES.filter((h) => !enabled.includes(h.id) && h.installed()).map((h) => h.id),
+      installDirs: installDirs(enabled),
+      globalDirs: globalInstallDirs(enabled),
+    });
+  }
   for (const h of HARNESSES) {
     info(`${enabled.includes(h.id) ? green("◉") : dim("○")} ${h.name.padEnd(18)} ${dim(`reads ${h.projectDirs.join(", ")}${h.installed() ? " · detected" : ""}`)}`);
   }
@@ -963,9 +982,18 @@ export function harnessesCommand(args: Args) {
 /** Makes every skill in the project (or --all projects) usable by every harness you use. */
 export function link(args: Args) {
   const roots = projectsFor(args);
+  const results: LinkJson = [];
   for (const root of roots) {
     // --allow-tracked is for this run only; the app's "Add links everywhere" is what remembers the repo.
     const res = linkAll(root, { allowTracked: args.allowTracked });
+    results.push({
+      project: basename(root),
+      path: root,
+      linked: res.linked,
+      ...(res.blocked.length ? { blocked: res.blocked } : {}),
+      ...(res.uncommitted.length ? { uncommitted: res.uncommitted } : {}),
+      ...(res.inTheWay.length ? { inTheWay: res.inTheWay } : {}),
+    });
     const label = args.all ? `${basename(root)}: ` : "";
     if (res.linked.length) success(`${label}linked ${res.linked.length} skill(s) for your other agents`);
     else if (!args.all && !res.blocked.length && !res.uncommitted.length && !res.inTheWay.length) {
@@ -990,6 +1018,7 @@ export function link(args: Args) {
       );
     }
   }
+  if (args.json) json("link", results);
 }
 
 /** Your global skills: skilllib global [keep|unkeep|add|remove <name>...] | global move <name>... --to <repo>... */
@@ -1147,13 +1176,16 @@ export function tidy(args: Args) {
   if (problems.length) {
     throw new Error(problems.join("\n"));
   }
-  const reports: { label: string; report: TidyReport }[] = targets.map((root) =>
-    root === null ? { label: "global folders", report: planGlobalTidy({ keep: keepFor(null) }) } : { label: basename(root), report: planProjectTidy(root, { keep: keepFor(root) }) },
+  const reports: { label: string; root: string | null; report: TidyReport }[] = targets.map((root) =>
+    root === null ? { label: "global folders", root, report: planGlobalTidy({ keep: keepFor(null) }) } : { label: basename(root), root, report: planProjectTidy(root, { keep: keepFor(root) }) },
   );
+  const results: TidyJson = [];
 
   let held = 0;
   let changed = 0;
-  for (const { label, report } of reports) {
+  for (const { label, root, report } of reports) {
+    const out: TidyJson[number] = { where: label, path: root, changes: [], conflicts: [], skipped: [] };
+    results.push(out);
     const plans = report.plans.filter((p) => !names.length || names.includes(p.name));
     const conflicts = report.conflicts.filter((c) => !names.length || names.includes(c.name));
     // A skill you named that tidy has to leave alone isn't done: said below, and the command exits 1.
@@ -1169,10 +1201,16 @@ export function tidy(args: Args) {
       for (const step of result.held) info(`${yellow("!")} ${label} · ${plan.name}: ${args.dryRun ? "would be held" : "held"} back, git would see it: ${describeStep(step, plan.root)}`);
       held += result.held.length;
       changed += result.applied.length;
+      out.changes.push({ skill: plan.name, applied: result.applied.map((s) => describeStep(s, plan.root)), held: result.held.map((s) => describeStep(s, plan.root)) });
     }
     // You picked a copy that couldn't win, or named a skill whose copies differ and picked none: not done.
     if (conflicts.length && (args.keep || names.length)) process.exitCode = 1;
     for (const c of conflicts) {
+      out.conflicts.push({
+        skill: c.name,
+        copies: c.copies.map((copy) => ({ dir: folderLabel(c.root, copy.dir), runs: copy.runs })),
+        ...(c.managed ? { managed: folderLabel(c.root, c.managed) } : {}),
+      });
       warn(`${label} · ${c.name}: the copies differ`);
       for (const copy of c.copies) {
         const runs = copy.runs.map((id) => harness(id).name);
@@ -1181,7 +1219,10 @@ export function tidy(args: Args) {
       const pick = folderLabel(c.root, c.managed ?? c.copies[0]!.dir);
       info(dim(`    keep one: skilllib tidy ${c.name}${args.global ? " --global" : ""} --keep ${pick}`));
     }
-    for (const s of report.skipped.filter((x) => !names.length || names.includes(x.name))) info(dim(`- ${label} · ${s.name}: skipped, ${s.reason}`));
+    for (const s of report.skipped.filter((x) => !names.length || names.includes(x.name))) {
+      info(dim(`- ${label} · ${s.name}: skipped, ${s.reason}`));
+      out.skipped.push({ skill: s.name, reason: s.reason });
+    }
   }
   if (args.dryRun) info(dim("\nNothing changed (--dry-run)."));
   else if (changed) info(dim(`\nReplaced copies are in ${tildify(join(skilllibHome(), "tidy-backup"))}; \`skilllib restore\` puts them back.`));
@@ -1190,6 +1231,7 @@ export function tidy(args: Args) {
     process.exitCode = 1;
     info(dim(`${held} change${held === 1 ? "" : "s"} held back because git would see them. Re-run with --allow-git to make them.`));
   }
+  if (args.json) json("tidy", results);
 }
 
 /** Show, install or remove the skill that lets your agents use skilllib. */
