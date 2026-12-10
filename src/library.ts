@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { AGENTS_SKILLS_DIR, BUILD_DIRS, claudeDir, GROK_SKILLS_DIR, isRepoSkillLocation, libraryDir, MANIFEST_FILE, PROJECT_SKILLS_DIR, readState, realNative, realpathOrNull, skilllibHome, userHome, writeState } from "./paths.js";
-import { ALL_PROJECT_DIRS, harness, installDirs, projectDirsInUse, type HarnessId } from "./harnesses.js";
+import { ALL_PROJECT_DIRS, globalDirRequiresCopy, harness, installDirs, projectDirsInUse, type HarnessId } from "./harnesses.js";
 import { allowsTrackedLinks, enabledHarnesses, setKeepGlobal } from "./config.js";
 import { excludePersonal, knownProjects, mainCheckout, personalPinsFile, pinsIn, readManifest, writeManifest, type Dependency, type Manifest } from "./project.js";
 import { globalSkillDirs, libraryOrigins, originFor, projectSkillsLock, recordOrigin } from "./sources.js";
@@ -1371,7 +1371,8 @@ export function linkGlobal(path: string, agents: HarnessId[]): { linked: string[
   const skipped: string[] = [];
   for (const dir of new Set(agents.map((id) => harness(id).globalDirs()[0]!))) {
     const link = join(dir, name);
-    if (isLink(link) && realpathOrNull(link) === null) unlinkSync(link);
+    const needsCopy = globalDirRequiresCopy(dir, agents);
+    if (isLink(link) && (needsCopy || realpathOrNull(link) === null)) unlinkSync(link);
     else if (entryExists(link)) {
       if (realpathOrNull(link) !== realpathOrNull(path)) skipped.push(link);
       continue;
@@ -1379,7 +1380,8 @@ export function linkGlobal(path: string, agents: HarnessId[]): { linked: string[
     mkdirSync(dir, { recursive: true });
     // To the real folder: a link to a link breaks when the first one goes (deleting that copy alone, say). Both ends
     // as real paths, so the relative link is right even when a folder on the way is itself a link.
-    linkDir(realpathOrNull(path) ?? path, join(realpathOrNull(dir) ?? dir, name));
+    if (needsCopy) copySkill(path, link);
+    else linkDir(realpathOrNull(path) ?? path, join(realpathOrNull(dir) ?? dir, name));
     linked.push(link);
   }
   return { linked, skipped };

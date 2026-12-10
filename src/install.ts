@@ -5,7 +5,7 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { enabledHarnesses, setKeepGlobal } from "./config.js";
-import { globalInstallDirs } from "./harnesses.js";
+import { globalDirRequiresCopy, globalInstallDirs } from "./harnesses.js";
 import { addSkill, entryExists, importSkill, isLink, linkDir, type Change } from "./library.js";
 import { realpathOrNull, userHome } from "./paths.js";
 import { projectHere } from "./project.js";
@@ -251,7 +251,8 @@ export type InstalledSkill = {
 export function installGlobal(name: string, { force = false } = {}): { ok: true; dirs: string[] } | { ok: false; reason: string } {
   const latest = latestVersion(name);
   if (!latest) return { ok: false, reason: "not in the library" };
-  const parents = globalInstallDirs(enabledHarnesses());
+  const enabled = enabledHarnesses();
+  const parents = globalInstallDirs(enabled);
   if (!parents.length) return { ok: false, reason: "no agents chosen yet (skilllib harnesses)" };
   const [primary, ...links] = parents;
   const dest = join(primary!, name);
@@ -268,13 +269,26 @@ export function installGlobal(name: string, { force = false } = {}): { ok: true;
   const wrote = [dest];
   for (const dir of links) {
     const link = join(dir, name);
-    if (isLink(link) && realpathOrNull(link) === null) rmSync(link, { force: true });
+    const needsCopy = globalDirRequiresCopy(dir, enabled);
+    if (isLink(link) && (needsCopy || realpathOrNull(link) === null)) rmSync(link, { force: true });
     else if (entryExists(link)) {
-      if (realpathOrNull(link) === realpathOrNull(dest)) wrote.push(link);
+      if (realpathOrNull(link) === realpathOrNull(dest)) {
+        wrote.push(link);
+      } else if (needsCopy) {
+        const linkHash = treeHash(link);
+        if (linkHash === latest.hash) {
+          wrote.push(link);
+        } else if (linkHash !== null && (versionForHash(name, linkHash) !== null || force)) {
+          rmSync(link, { recursive: true, force: true });
+          copySkill(versionDir(name, latest.version), link);
+          wrote.push(link);
+        }
+      }
       continue;
     }
     mkdirSync(dir, { recursive: true });
-    linkDir(realpathOrNull(dest) ?? dest, join(realpathOrNull(dir) ?? dir, name));
+    if (needsCopy) copySkill(versionDir(name, latest.version), link);
+    else linkDir(realpathOrNull(dest) ?? dest, join(realpathOrNull(dir) ?? dir, name));
     wrote.push(link);
   }
   setKeepGlobal([name], true);
