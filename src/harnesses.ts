@@ -13,7 +13,7 @@ const EXTRAS = [
   { id: "github-copilot", name: "GitHub Copilot", short: "Cp", icon: "◐", color: "#E8E8E8", project: [".agents/skills", ".claude/skills", ".github/skills"], global: [".agents/skills", ".claude/skills", ".copilot/skills"], detect: [".copilot"], bin: "copilot" },
   { id: "gemini-cli", name: "Gemini CLI", short: "Ge", icon: "✦", color: "#8AB4F8", project: [".agents/skills", ".gemini/skills"], global: [".agents/skills", ".gemini/skills"], detect: [], bin: "gemini" },
   { id: "opencode", name: "OpenCode", short: "Oc", icon: "⌘", color: "#A78BFA", project: [".agents/skills", ".claude/skills", ".opencode/skills"], global: [".agents/skills", ".claude/skills", ".config/opencode/skills"], detect: [".config/opencode", ".opencode"], bin: "opencode" },
-  { id: "antigravity", name: "Antigravity", short: "Ag", icon: "▲", color: "#34A853", project: [".agents/skills", ".agent/skills"], global: [".gemini/config/skills", ".gemini/antigravity/skills"], detect: [".gemini/antigravity"], bin: "agy", app: "Antigravity" },
+  { id: "antigravity", name: "Antigravity", short: "Ag", icon: "▲", color: "#34A853", project: [".agents/skills", ".agent/skills"], global: [".gemini/config/skills", ".gemini/antigravity/skills"], detect: [".gemini/config", ".gemini/antigravity"], bin: "agy", app: "Antigravity", noSymlink: true },
   { id: "antigravity-ide", name: "Antigravity IDE", short: "Ai", icon: "▲", color: "#34A853", project: [".agents/skills", ".agent/skills"], global: [".gemini/antigravity-ide/skills"], detect: [".gemini/antigravity-ide"], app: "Antigravity IDE" },
   { id: "antigravity-cli", name: "Antigravity CLI", short: "Ac", icon: "▲", color: "#34A853", project: [".agents/skills", ".agent/skills"], global: [".gemini/antigravity-cli/skills"], detect: [".gemini/antigravity-cli"], bin: "agy" },
   { id: "windsurf", name: "Windsurf", short: "Ws", icon: "≋", color: "#0EA5E9", project: [".windsurf/skills"], global: [".codeium/windsurf/skills"], detect: [".codeium/windsurf"], bin: "windsurf", app: "Windsurf" },
@@ -99,6 +99,8 @@ export type Harness = {
   projectDirs: string[];
   /** Global folders it loads skills from, in every project. */
   globalDirs: () => string[];
+  /** Copy skills instead of symlinking when the agent ignores symlinked skill folders. */
+  noSymlink?: boolean;
   installed: () => boolean;
 };
 
@@ -198,6 +200,7 @@ export const HARNESSES: Harness[] = [
       color: e.color,
       projectDirs: [...e.project],
       globalDirs: () => e.global.map((g) => join(home(), g)),
+      ...("noSymlink" in e && e.noSymlink ? { noSymlink: true } : {}),
       installed: () =>
         e.detect.some((d) => existsSync(join(home(), d))) || ("bin" in e && e.bin ? onPath(e.bin) : false) || ("app" in e && e.app ? hasApp(e.app) : false),
     }),
@@ -285,14 +288,23 @@ export function installDirs(enabled: HarnessId[], keep?: string): string[] {
   return [primary, ...chosen.filter((d) => d !== primary).sort((a, b) => preference(a) - preference(b) || a.localeCompare(b))];
 }
 
-/** Lower is better: the shared global folders, then an agent's own. */
-function globalPreference(dir: string): number {
+/** Lower is better: the shared global folders, then each harness's primary folder, then legacy fallbacks. */
+function globalPreference(dir: string, primaryDirs: Set<string>): number {
   const agents = realPath(join(userHome(), ".agents", "skills"));
   const claude = realPath(join(claudeDir(), "skills"));
   const real = realPath(dir);
   if (real === agents) return 0;
   if (real === claude) return 1;
-  return 2;
+  return primaryDirs.has(real) ? 2 : 3;
+}
+
+/** Whether `dir` must receive a real copy instead of a symlink for the enabled harnesses. */
+export function globalDirRequiresCopy(dir: string, enabled: HarnessId[]): boolean {
+  const real = realPath(dir);
+  return enabled.some((id) => {
+    const h = harness(id);
+    return h.noSymlink && h.globalDirs().some((d) => realPath(d) === real);
+  });
 }
 
 /**
@@ -304,7 +316,8 @@ function globalPreference(dir: string): number {
 export function globalInstallDirs(enabled: HarnessId[]): string[] {
   if (enabled.length === 0) return [];
   const reads = (id: HarnessId) => harness(id).globalDirs();
-  const chosen = cover(enabled, [...new Set(enabled.flatMap(reads))], reads, globalPreference);
+  const primaryDirs = new Set(enabled.map((id) => realPath(reads(id)[0]!)));
+  const chosen = cover(enabled, [...new Set(enabled.flatMap(reads))], reads, (dir) => globalPreference(dir, primaryDirs));
   const claude = join(claudeDir(), "skills");
   const agents = join(userHome(), ".agents", "skills");
   const primary = chosen.find((d) => realPath(d) === realPath(claude)) ?? chosen.find((d) => realPath(d) === realPath(agents)) ?? chosen[0];

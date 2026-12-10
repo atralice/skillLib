@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { enabledHarnesses } from "./config.js";
-import { globalInstallDirs, HARNESSES, type HarnessId } from "./harnesses.js";
+import { globalDirRequiresCopy, globalInstallDirs, HARNESSES, type HarnessId } from "./harnesses.js";
 import { entryExists, isLink, linkDir } from "./library.js";
 import { OWN_SKILL_MARKER } from "./paths.js";
 import { tildify } from "./output.js";
@@ -61,11 +61,21 @@ export function installAgentSkill(enabled: HarnessId[] = enabledHarnesses()): { 
   writeFileSync(join(primary, "SKILL.md"), shippedSkill());
   writeFileSync(join(primary, OWN_SKILL_MARKER), "Installed by skilllib. `skilllib agent-skill remove` removes it.\n");
   for (const link of links) {
-    // A real copy of ours where a link belongs (installed before that agent was enabled): make it the link.
-    if (entryExists(link) && !isLink(link) && isOurs(link)) rmSync(link, { recursive: true, force: true });
+    const needsCopy = globalDirRequiresCopy(dirname(link), enabled);
+    // Replace our symlink (or outdated copy) when noSymlink requires a copy; otherwise convert our copy into a link.
+    if (isLink(link) && needsCopy) rmSync(link, { force: true });
+    else if (entryExists(link) && !isLink(link) && isOurs(link) && (!needsCopy || readFileSync(join(link, "SKILL.md"), "utf-8") !== shippedSkill())) {
+      rmSync(link, { recursive: true, force: true });
+    }
     if (entryExists(link)) continue;
-    mkdirSync(join(link, ".."), { recursive: true });
-    linkDir(primary, link);
+    if (needsCopy) {
+      mkdirSync(link, { recursive: true });
+      writeFileSync(join(link, "SKILL.md"), shippedSkill());
+      writeFileSync(join(link, OWN_SKILL_MARKER), "Installed by skilllib. `skilllib agent-skill remove` removes it.\n");
+    } else {
+      mkdirSync(join(link, ".."), { recursive: true });
+      linkDir(primary, link);
+    }
   }
   return { ok: true, dirs: [primary, ...links] };
 }

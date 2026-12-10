@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentSkillState, installAgentSkill, removeAgentSkill } from "./agentSkill.js";
 import { setHarnesses } from "./config.js";
+import { globalInstallDirs, harness } from "./harnesses.js";
 import { findIssues } from "./health.js";
+import { installGlobal } from "./install.js";
 import { importSkill } from "./library.js";
 import { firstSentence } from "./here.js";
 import { machineSkills } from "./sources.js";
@@ -80,6 +82,42 @@ describe("the skilllib skill for agents", () => {
 
     expect(removeAgentSkill()).toEqual([real, link]);
     expect(existsSync(real) || existsSync(link)).toBe(false);
+  });
+
+  test("detects antigravity from ~/.gemini/config, writes to ~/.gemini/config/skills without symlinks, and refreshes copies on update", () => {
+    mkdirSync(join(tmp, ".gemini", "config"), { recursive: true });
+    expect(harness("antigravity").installed()).toBe(true);
+    expect(globalInstallDirs(["antigravity"])).toEqual([join(tmp, ".gemini", "config", "skills")]);
+
+    setHarnesses(["claude-code", "antigravity"]);
+    const src = join(tmp, "src", "my-skill");
+    skill(src, "v1");
+    importSkill(src);
+
+    const g1 = installGlobal("my-skill");
+    expect(g1.ok).toBe(true);
+    const agGlobal = join(tmp, ".gemini", "config", "skills", "my-skill");
+    expect(readFileSync(join(agGlobal, "SKILL.md"), "utf-8")).toContain("v1");
+    expect(lstatSync(agGlobal).isSymbolicLink()).toBe(false);
+    expect(existsSync(join(tmp, ".gemini", "antigravity", "skills", "my-skill"))).toBe(false);
+
+    // Updating the skill in the library refreshes the non-symlinked global copy.
+    skill(src, "v2");
+    importSkill(src, { force: true });
+    const g2 = installGlobal("my-skill");
+    expect(g2.ok).toBe(true);
+    expect(readFileSync(join(agGlobal, "SKILL.md"), "utf-8")).toContain("v2");
+    expect(lstatSync(agGlobal).isSymbolicLink()).toBe(false);
+
+    // installAgentSkill also writes a real copy for Antigravity and refreshes it when outdated.
+    expect(installAgentSkill().ok).toBe(true);
+    const agAgentSkill = join(tmp, ".gemini", "config", "skills", "skilllib");
+    expect(lstatSync(agAgentSkill).isSymbolicLink()).toBe(false);
+    writeFileSync(join(agAgentSkill, "SKILL.md"), "stale\n");
+    expect(agentSkillState()).toBe("outdated");
+    expect(installAgentSkill().ok).toBe(true);
+    expect(agentSkillState()).toBe("installed");
+    expect(lstatSync(agAgentSkill).isSymbolicLink()).toBe(false);
   });
 
   test("never overwrites someone else's skill with the same name", () => {
