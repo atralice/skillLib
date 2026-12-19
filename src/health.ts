@@ -520,7 +520,8 @@ export function findIssues(
     }
   }
 
-  // Your global folders: identical copies become one copy plus links.
+  // Your global folders: identical copies become one copy plus links. Copies in folders that must stay
+  // real (Antigravity ignores symlinks) are left alone by planGlobalTidy, so they aren't duplicates here.
   const global = planGlobalTidy();
   if (global.plans.length) {
     issues.push({

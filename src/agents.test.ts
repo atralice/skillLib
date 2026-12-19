@@ -5,7 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentSkillState, installAgentSkill, removeAgentSkill } from "./agentSkill.js";
 import { setHarnesses } from "./config.js";
+import { globalInstallDirs, harness } from "./harnesses.js";
 import { findIssues } from "./health.js";
+import { installGlobal } from "./install.js";
 import { importSkill } from "./library.js";
 import { firstSentence } from "./here.js";
 import { machineSkills } from "./sources.js";
@@ -80,6 +82,115 @@ describe("the skilllib skill for agents", () => {
 
     expect(removeAgentSkill()).toEqual([real, link]);
     expect(existsSync(real) || existsSync(link)).toBe(false);
+  });
+
+  test("detects antigravity from ~/.gemini/config, writes to ~/.gemini/config/skills without symlinks, and refreshes copies on update", () => {
+    mkdirSync(join(tmp, ".gemini", "config"), { recursive: true });
+    expect(harness("antigravity").installed()).toBe(true);
+    expect(globalInstallDirs(["antigravity"])).toEqual([join(tmp, ".gemini", "config", "skills")]);
+
+    setHarnesses(["claude-code", "antigravity"]);
+    const src = join(tmp, "src", "my-skill");
+    skill(src, "v1");
+    importSkill(src);
+
+    const g1 = installGlobal("my-skill");
+    expect(g1.ok).toBe(true);
+    const agGlobal = join(tmp, ".gemini", "config", "skills", "my-skill");
+    expect(readFileSync(join(agGlobal, "SKILL.md"), "utf-8")).toContain("v1");
+    expect(lstatSync(agGlobal).isSymbolicLink()).toBe(false);
+    expect(existsSync(join(tmp, ".gemini", "antigravity", "skills", "my-skill"))).toBe(false);
+
+    // Updating the skill in the library refreshes the non-symlinked global copy.
+    skill(src, "v2");
+    importSkill(src, { force: true });
+    const g2 = installGlobal("my-skill");
+    expect(g2.ok).toBe(true);
+    expect(readFileSync(join(agGlobal, "SKILL.md"), "utf-8")).toContain("v2");
+    expect(lstatSync(agGlobal).isSymbolicLink()).toBe(false);
+
+    // installAgentSkill also writes a real copy for Antigravity and refreshes it when outdated.
+    expect(installAgentSkill().ok).toBe(true);
+    const agAgentSkill = join(tmp, ".gemini", "config", "skills", "skilllib");
+    expect(lstatSync(agAgentSkill).isSymbolicLink()).toBe(false);
+    writeFileSync(join(agAgentSkill, "SKILL.md"), "stale\n");
+    expect(agentSkillState()).toBe("outdated");
+    expect(installAgentSkill().ok).toBe(true);
+    expect(agentSkillState()).toBe("installed");
+    expect(lstatSync(agAgentSkill).isSymbolicLink()).toBe(false);
+  });
+
+  test("tidy --global leaves the Antigravity copy as a folder, and doctor reports no duplicate", () => {
+    mkdirSync(join(tmp, ".gemini", "config"), { recursive: true });
+    setHarnesses(["claude-code", "antigravity"]);
+    const src = join(tmp, "src", "alpha");
+    skill(src, "v1");
+    importSkill(src);
+    expect(run("global", "add", "alpha").status).toBe(0);
+
+    const agGlobal = join(tmp, ".gemini", "config", "skills", "alpha");
+    expect(lstatSync(agGlobal).isSymbolicLink()).toBe(false);
+
+    const tidy = run("tidy", "--global", "--json");
+    expect(tidy.status).toBe(0);
+    expect(JSON.parse(tidy.stdout)[0].changes).toEqual([]);
+    expect(lstatSync(agGlobal).isSymbolicLink()).toBe(false);
+    expect(readFileSync(join(agGlobal, "SKILL.md"), "utf-8")).toContain("v1");
+
+    const doctor = run("doctor", "--json");
+    expect(doctor.status).toBe(0);
+    expect((JSON.parse(doctor.stdout) as { id: string }[]).map((i) => i.id)).not.toContain("tidy:global");
+  });
+
+  test("install --global --force backs up an edited Antigravity copy, and restore brings the edit back", () => {
+    mkdirSync(join(tmp, ".gemini", "config"), { recursive: true });
+    setHarnesses(["claude-code", "antigravity"]);
+    const src = join(tmp, "src", "alpha");
+    skill(src, "v1");
+    importSkill(src);
+    expect(run("global", "add", "alpha").status).toBe(0);
+
+    const agSkill = join(tmp, ".gemini", "config", "skills", "alpha", "SKILL.md");
+    writeFileSync(agSkill, `${readFileSync(agSkill, "utf-8")}edited line\n`);
+
+    const forced = run("install", src, "--global", "--force");
+    expect(forced.status).toBe(0);
+    expect(readFileSync(agSkill, "utf-8")).not.toContain("edited line");
+
+    const restored = run("restore", "alpha");
+    expect(restored.status).toBe(0);
+    expect(readFileSync(agSkill, "utf-8")).toContain("edited line");
+    expect(lstatSync(join(tmp, ".gemini", "config", "skills", "alpha")).isSymbolicLink()).toBe(false);
+  });
+
+  test("global add leaves an edited Antigravity copy, reports the skipped folder, and exits 1", () => {
+    mkdirSync(join(tmp, ".gemini", "config"), { recursive: true });
+    setHarnesses(["claude-code", "antigravity"]);
+    const src = join(tmp, "src", "alpha");
+    skill(src, "v1");
+    importSkill(src);
+    expect(run("global", "add", "alpha").status).toBe(0);
+
+    const agGlobal = join(tmp, ".gemini", "config", "skills", "alpha");
+    const agSkill = join(agGlobal, "SKILL.md");
+    writeFileSync(agSkill, `${readFileSync(agSkill, "utf-8")}edited line\n`);
+    skill(src, "v2");
+    importSkill(src, { force: true });
+
+    const added = run("global", "add", "alpha", "--json");
+    expect(added.status).toBe(1);
+    const [row] = JSON.parse(added.stdout) as { added: boolean; dirs: string[]; skipped: { path: string; reason: string }[] }[];
+    expect(row?.added).toBe(true);
+    expect(row?.dirs).not.toContain(agGlobal);
+    expect(row?.skipped).toEqual([{ path: agGlobal, reason: expect.stringContaining("edits") }]);
+    expect(readFileSync(agSkill, "utf-8")).toContain("edited line");
+    expect(readFileSync(join(tmp, ".claude", "skills", "alpha", "SKILL.md"), "utf-8")).toContain("v2");
+
+    const installed = run("install", src, "--global", "--json");
+    expect(installed.status).toBe(1);
+    const [installRow] = JSON.parse(installed.stdout) as { skipped?: { path: string; reason: string }[] }[];
+    expect(installRow?.skipped).toEqual([{ path: agGlobal, reason: expect.stringContaining("edits") }]);
+    expect(readFileSync(agSkill, "utf-8")).toContain("edited line");
   });
 
   test("never overwrites someone else's skill with the same name", () => {

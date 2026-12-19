@@ -1051,21 +1051,31 @@ export function globalCommand(args: Args) {
 /** skilllib global add <name>...: library skills load in every repo from now on (and are kept global on purpose). */
 function addGlobal(args: Args, names: string[]) {
   if (!names.length) throw new Error("Usage: skilllib global add <name>...");
+  // installGlobal's hint is install's flag; here, say what to do instead.
+  const withoutForce = (name: string, reason: string) =>
+    reason.replace(/ \(pass --force[^)]*\)$/, `: save them first (skilllib import <its folder> --force), or remove that copy (skilllib global remove ${name})`);
   const results = names.map((name): GlobalAddJson[number] => {
-    // Never forced: replacing a global copy that has edits would lose them (nothing backs that copy up).
+    // Never forced: replacing a global copy that has edits would lose them unless they were backed up.
     const r = installGlobal(name);
-    // installGlobal's hint is install's flag; here, say what to do instead.
-    if (!r.ok) return { skill: name, added: false, reason: r.reason.replace(/ \(pass --force[^)]*\)$/, `: save them first (skilllib import <its folder> --force), or remove that copy (skilllib global remove ${name})`) };
+    if (!r.ok) return { skill: name, added: false, reason: withoutForce(name, r.reason) };
     // A repo that has it too loads it twice: said, so the user can remove the repo's copy.
     const alsoIn = projectsUsing(name);
-    return { skill: name, added: true, dirs: r.dirs, ...(alsoIn.length ? { alsoIn } : {}) };
+    const skipped = r.skipped.map((s) => ({ path: s.path, reason: withoutForce(name, s.reason) }));
+    return {
+      skill: name,
+      added: true,
+      dirs: r.dirs,
+      ...(alsoIn.length ? { alsoIn } : {}),
+      ...(skipped.length ? { skipped, reason: skipped.map((s) => s.reason).join("; ") } : {}),
+    };
   });
-  if (results.some((r) => !r.added)) process.exitCode = 1;
+  if (results.some((r) => !r.added || r.skipped?.length)) process.exitCode = 1;
   if (args.json) return json("global add", results);
   for (const r of results) {
     if (!r.added) error(`${r.skill}: ${r.reason}`);
     else {
       success(`${r.skill} now loads in every repo (${r.dirs!.map((d) => tildify(d)).join(", ")})`);
+      if (r.skipped) for (const s of r.skipped) warn(`${r.skill}: left ${tildify(s.path)} as it is: ${s.reason}`);
       if (r.alsoIn) warn(`${r.skill} is also in ${r.alsoIn.map((p) => basename(p)).join(", ")}: it loads twice there (skilllib doctor says how to fix it)`);
     }
   }
@@ -1359,6 +1369,7 @@ export async function install(args: Args) {
           } else {
             const where = row.global ? `global ${row.global.map((d) => tildify(d)).join(", ")}` : row.project ? `this project (${row.project.action})` : "your library";
             success(`${row.name} ${row.status === "unchanged" ? "already in your library" : "installed"} → ${where}`);
+            if (row.skipped) for (const s of row.skipped) warn(`${row.name}: left ${tildify(s.path)} as it is: ${s.reason}`);
             if (row.project) sayMain(row.project);
           }
         }
@@ -1371,7 +1382,7 @@ export async function install(args: Args) {
     }
   }
   // In both modes: agents read the exit code. A skill that wasn't installed, or a link held back, isn't all that was asked.
-  if (results.some((r) => r.status === "exists" || r.status === "skipped" || (r.project && incomplete(r.project)))) process.exitCode = 1;
+  if (results.some((r) => r.status === "exists" || r.status === "skipped" || r.skipped?.length || (r.project && incomplete(r.project)))) process.exitCode = 1;
   if (args.json) {
     const root = projectHere();
     json(

@@ -5,8 +5,8 @@ import { basename, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { enabledHarnesses, setKeepGlobal } from "./config.js";
-import { globalInstallDirs } from "./harnesses.js";
-import { addSkill, entryExists, importSkill, isLink, linkDir, type Change } from "./library.js";
+import { globalDirRequiresCopy, globalInstallDirs } from "./harnesses.js";
+import { addSkill, entryExists, importSkill, isLink, linkDir, stash, type Change } from "./library.js";
 import { realpathOrNull, userHome } from "./paths.js";
 import { projectHere } from "./project.js";
 import { isDir, isSkillDir, readSkillInfo, treeHash, copySkill } from "./skills.js";
@@ -241,44 +241,77 @@ export type InstalledSkill = {
   project?: Change;
   /** Global folders the skill was written to. */
   global?: string[];
+  /** Global folders left as they were, with why (an edited copy in a noSymlink folder). */
+  skipped?: { path: string; reason: string }[];
 };
+
+/** A folder `installGlobal` left alone, and why. */
+export type GlobalInstallSkip = { path: string; reason: string };
+
+/** Why a global copy with edits is left alone unless `--force`. */
+const editedGlobal = (name: string) => `${name} is already global, with edits that aren't in your library (pass --force to replace them)`;
+
+/**
+ * Puts the library version at `dest`. A real copy in a noSymlink folder is
+ * moved to tidy-backup first, so `skilllib restore` can put it back.
+ */
+function writeGlobalCopy(name: string, dest: string, version: number, backup: boolean) {
+  if (backup && entryExists(dest) && !isLink(dest)) stash(dest, "tidy-backup");
+  else if (isLink(dest)) rmSync(dest, { force: true });
+  mkdirSync(join(dest, ".."), { recursive: true });
+  copySkill(versionDir(name, version), dest);
+}
 
 /**
  * Copies the library skill into the fewest global folders the enabled harnesses
  * read, and marks it kept. A copy already there with content the library has no
- * version of is left alone unless `force`.
+ * version of is left alone unless `force`. Folders left that way are in `skipped`.
  */
-export function installGlobal(name: string, { force = false } = {}): { ok: true; dirs: string[] } | { ok: false; reason: string } {
+export function installGlobal(name: string, { force = false } = {}): { ok: true; dirs: string[]; skipped: GlobalInstallSkip[] } | { ok: false; reason: string } {
   const latest = latestVersion(name);
   if (!latest) return { ok: false, reason: "not in the library" };
-  const parents = globalInstallDirs(enabledHarnesses());
+  const enabled = enabledHarnesses();
+  const parents = globalInstallDirs(enabled);
   if (!parents.length) return { ok: false, reason: "no agents chosen yet (skilllib harnesses)" };
   const [primary, ...links] = parents;
   const dest = join(primary!, name);
   if (entryExists(dest) && !isLink(dest) && !isDir(dest)) return { ok: false, reason: `${dest} is a file` };
   const there = treeHash(dest);
   if (there && there !== latest.hash && versionForHash(name, there) === null && !force) {
-    return { ok: false, reason: `${name} is already global, with edits that aren't in your library (pass --force to replace them)` };
+    return { ok: false, reason: editedGlobal(name) };
   }
   if (there !== latest.hash) {
-    if (isLink(dest)) rmSync(dest, { force: true });
-    mkdirSync(primary!, { recursive: true });
-    copySkill(versionDir(name, latest.version), dest);
+    writeGlobalCopy(name, dest, latest.version, globalDirRequiresCopy(primary!, enabled));
   }
   const wrote = [dest];
+  const skipped: GlobalInstallSkip[] = [];
   for (const dir of links) {
     const link = join(dir, name);
-    if (isLink(link) && realpathOrNull(link) === null) rmSync(link, { force: true });
+    const needsCopy = globalDirRequiresCopy(dir, enabled);
+    if (isLink(link) && (needsCopy || realpathOrNull(link) === null)) rmSync(link, { force: true });
     else if (entryExists(link)) {
-      if (realpathOrNull(link) === realpathOrNull(dest)) wrote.push(link);
+      if (realpathOrNull(link) === realpathOrNull(dest)) {
+        wrote.push(link);
+      } else if (needsCopy) {
+        const linkHash = treeHash(link);
+        if (linkHash === latest.hash) {
+          wrote.push(link);
+        } else if (linkHash !== null && (versionForHash(name, linkHash) !== null || force)) {
+          writeGlobalCopy(name, link, latest.version, true);
+          wrote.push(link);
+        } else if (linkHash !== null) {
+          skipped.push({ path: link, reason: editedGlobal(name) });
+        }
+      }
       continue;
     }
     mkdirSync(dir, { recursive: true });
-    linkDir(realpathOrNull(dest) ?? dest, join(realpathOrNull(dir) ?? dir, name));
+    if (needsCopy) copySkill(versionDir(name, latest.version), link);
+    else linkDir(realpathOrNull(dest) ?? dest, join(realpathOrNull(dir) ?? dir, name));
     wrote.push(link);
   }
   setKeepGlobal([name], true);
-  return { ok: true, dirs: wrote };
+  return { ok: true, dirs: wrote, skipped };
 }
 
 /** Imports skill folders into the library, then into this project or the global folders. */
@@ -302,7 +335,13 @@ export function installFound(
       if (!placed.ok) {
         row.status = "skipped";
         row.reason = placed.reason;
-      } else row.global = placed.dirs;
+      } else {
+        row.global = placed.dirs;
+        if (placed.skipped.length) {
+          row.skipped = placed.skipped;
+          row.reason = placed.skipped.map((s) => s.reason).join("; ");
+        }
+      }
       return row;
     }
     if (!root) return row;
