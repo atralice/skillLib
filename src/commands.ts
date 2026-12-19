@@ -1360,6 +1360,7 @@ export async function install(args: Args) {
             const where = row.global ? `global ${row.global.map((d) => tildify(d)).join(", ")}` : row.project ? `this project (${row.project.action})` : "your library";
             success(`${row.name} ${row.status === "unchanged" ? "already in your library" : "installed"} → ${where}`);
             if (row.project) sayMain(row.project);
+            if (row.backedUp) info(dim(`  Its edits are in ${tildify(row.backedUp)}; skilllib restore ${row.name} puts them back.`));
           }
         }
         if (!args.global && !projectHere() && installed.some((r) => r.status !== "exists" && r.status !== "skipped")) {

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { setHarnesses } from "./config.js";
 import { dropOutsideLinks, installGlobal, nameRootSkill, parseInstallSpec, findSkillDirs, skillNamed } from "./install.js";
-import { importSkill, librarySkillDir, projectStatus } from "./library.js";
+import { importSkill, librarySkillDir, listBackups, projectStatus, restoreBackup } from "./library.js";
 import { keptGlobal } from "./config.js";
 
 let tmp: string;
@@ -92,6 +92,45 @@ describe("install", () => {
     expect(lstatSync(link).isSymbolicLink()).toBe(true);
     expect(readFileSync(join(link, "SKILL.md"), "utf-8")).toContain("alpha");
     expect([...keptGlobal()]).toContain("alpha");
+  });
+
+  test("--global --force over a global copy with edits backs the edits up, and restore brings them back", () => {
+    skill(join(tmp, "src", "alpha"), "alpha");
+    importSkill(join(tmp, "src", "alpha"));
+    const global = join(tmp, ".claude", "skills", "alpha");
+    mkdirSync(global, { recursive: true });
+    writeFileSync(join(global, "SKILL.md"), "---\nname: alpha\ndescription: d\n---\nmy edit\n");
+
+    // Without --force the edited copy stays.
+    expect(installGlobal("alpha").ok).toBe(false);
+    expect(readFileSync(join(global, "SKILL.md"), "utf-8")).toContain("my edit");
+
+    const placed = installGlobal("alpha", { force: true });
+    expect(placed.ok).toBe(true);
+    if (!placed.ok) return;
+    expect(readFileSync(join(global, "SKILL.md"), "utf-8")).not.toContain("my edit");
+    expect(placed.backedUp).toBeDefined();
+    expect(readFileSync(join(placed.backedUp!, "SKILL.md"), "utf-8")).toContain("my edit");
+
+    // The backup is one restore can put back, where it was.
+    const backup = listBackups().find((b) => b.name === "alpha" && b.kind === "edit-backup");
+    expect(backup?.from).toBe(global);
+    rmSync(global, { recursive: true, force: true });
+    expect(restoreBackup(backup!).ok).toBe(true);
+    expect(readFileSync(join(global, "SKILL.md"), "utf-8")).toContain("my edit");
+  });
+
+  test("--global --force over a copy the library has a version of makes no backup", () => {
+    skill(join(tmp, "src", "alpha"), "alpha");
+    importSkill(join(tmp, "src", "alpha"));
+    expect(installGlobal("alpha").ok).toBe(true);
+    // A newer library version: the old global copy is one the library already keeps.
+    writeFileSync(join(tmp, "src", "alpha", "SKILL.md"), "---\nname: alpha\ndescription: d\n---\nv2\n");
+    importSkill(join(tmp, "src", "alpha"), { force: true });
+    const placed = installGlobal("alpha", { force: true });
+    expect(placed.ok && placed.backedUp).toBeFalsy();
+    expect(readFileSync(join(tmp, ".claude", "skills", "alpha", "SKILL.md"), "utf-8")).toContain("v2");
+    expect(listBackups()).toEqual([]);
   });
 
   test.skipIf(process.platform === "win32")("a downloaded repo's links that point outside it are left out, and the files they point to stay", () => {
