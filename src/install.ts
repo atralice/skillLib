@@ -6,7 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { enabledHarnesses, setKeepGlobal } from "./config.js";
 import { globalInstallDirs } from "./harnesses.js";
-import { addSkill, entryExists, importSkill, isLink, linkDir, type Change } from "./library.js";
+import { addSkill, entryExists, importSkill, isLink, linkDir, stash, type Change } from "./library.js";
 import { realpathOrNull, userHome } from "./paths.js";
 import { projectHere } from "./project.js";
 import { isDir, isSkillDir, readSkillInfo, treeHash, copySkill } from "./skills.js";
@@ -241,14 +241,16 @@ export type InstalledSkill = {
   project?: Change;
   /** Global folders the skill was written to. */
   global?: string[];
+  /** Where a global copy's edits went before --force replaced it; `skilllib restore` puts them back. */
+  backedUp?: string;
 };
 
 /**
  * Copies the library skill into the fewest global folders the enabled harnesses
  * read, and marks it kept. A copy already there with content the library has no
- * version of is left alone unless `force`.
+ * version of is left alone unless `force`; then it goes to ~/.skilllib/edit-backup first (`backedUp`).
  */
-export function installGlobal(name: string, { force = false } = {}): { ok: true; dirs: string[] } | { ok: false; reason: string } {
+export function installGlobal(name: string, { force = false } = {}): { ok: true; dirs: string[]; backedUp?: string } | { ok: false; reason: string } {
   const latest = latestVersion(name);
   if (!latest) return { ok: false, reason: "not in the library" };
   const parents = globalInstallDirs(enabledHarnesses());
@@ -260,8 +262,11 @@ export function installGlobal(name: string, { force = false } = {}): { ok: true;
   if (there && there !== latest.hash && versionForHash(name, there) === null && !force) {
     return { ok: false, reason: `${name} is already global, with edits that aren't in your library (pass --force to replace them)` };
   }
+  let backedUp: string | undefined;
   if (there !== latest.hash) {
+    // A link's target stays where it is; a real copy with edits the library lacks goes to the backups, as update and sync do.
     if (isLink(dest)) rmSync(dest, { force: true });
+    else if (there && versionForHash(name, there) === null) backedUp = stash(dest, "edit-backup");
     mkdirSync(primary!, { recursive: true });
     copySkill(versionDir(name, latest.version), dest);
   }
@@ -278,7 +283,7 @@ export function installGlobal(name: string, { force = false } = {}): { ok: true;
     wrote.push(link);
   }
   setKeepGlobal([name], true);
-  return { ok: true, dirs: wrote };
+  return { ok: true, dirs: wrote, ...(backedUp ? { backedUp } : {}) };
 }
 
 /** Imports skill folders into the library, then into this project or the global folders. */
@@ -302,7 +307,10 @@ export function installFound(
       if (!placed.ok) {
         row.status = "skipped";
         row.reason = placed.reason;
-      } else row.global = placed.dirs;
+      } else {
+        row.global = placed.dirs;
+        if (placed.backedUp) row.backedUp = placed.backedUp;
+      }
       return row;
     }
     if (!root) return row;
