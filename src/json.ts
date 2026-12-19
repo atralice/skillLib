@@ -199,6 +199,8 @@ export type GlobalAddJson = {
   dirs?: string[];
   /** Repos that already have it: it loads twice there, and doctor reports it. */
   alsoIn?: string[];
+  /** Folders left as they were (an edited copy Antigravity needs as a folder), with why. The command exits 1. */
+  skipped?: { path: string; reason: string }[];
 }[];
 
 /** `skilllib global remove <name>... --json`: one entry per skill. */
@@ -232,6 +234,8 @@ export type InstallJson = {
   project?: ChangeJson;
   /** Global folders written, when `--global`. */
   global?: string[];
+  /** Global folders left as they were, with why. The command exits 1. */
+  skipped?: { path: string; reason: string }[];
 }[];
 
 /** `skilllib check --json`. Computed while the command runs. Nothing is stored. */

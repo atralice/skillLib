@@ -1454,13 +1454,16 @@ export function backupFrom(backup: Backup): string {
  * Puts a backup back where it came from: trash → library, global-backup →
  * ~/.claude/skills, tidy-backup and edit-backup → the folder it was in. A link
  * tidy left in its place is replaced by the original, and so is the library
- * version that replaced discarded edits (it's still in the library).
+ * version that replaced discarded edits or a noSymlink copy (it's still in the library).
  */
 export function restoreBackup(backup: Backup): { ok: true; to: string } | { ok: false; reason: string } {
   const to = backup.from;
   if (!to) return { ok: false, reason: `skilllib doesn't know where it came from; its files are in ${tildify(backup.path)}` };
   if (backup.kind === "tidy-backup" && isLink(to)) unlinkSync(to);
-  if (backup.kind === "edit-backup" && !isLink(to) && versionForHash(backup.name, treeHash(to) ?? "") !== null) rmSync(to, { recursive: true, force: true });
+  // A forced global install writes the library version where the old copy was: restore replaces that copy.
+  if ((backup.kind === "tidy-backup" || backup.kind === "edit-backup") && entryExists(to) && !isLink(to) && versionForHash(backup.name, treeHash(to) ?? "") !== null) {
+    rmSync(to, { recursive: true, force: true });
+  }
   if (entryExists(to)) return { ok: false, reason: `${backup.name} already exists there` };
   mkdirSync(join(to, ".."), { recursive: true });
   move(backup.path, to);

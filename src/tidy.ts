@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, unlinkSync } from "node:fs";
 import { basename, dirname, join, sep } from "node:path";
 import { enabledHarnesses } from "./config.js";
 import { gitInfo, isShared, relativeTo, type GitInfo } from "./git.js";
-import { CURSOR_PICKS, harness, installDirs, type HarnessId } from "./harnesses.js";
+import { CURSOR_PICKS, globalDirRequiresCopy, harness, installDirs, type HarnessId } from "./harnesses.js";
 import { entryExists, isLink, linkDir, notWritable, stash } from "./library.js";
 import { AGENTS_SKILLS_DIR, GROK_SKILLS_DIR, claudeDir, grokDir, MANIFEST_FILE, PROJECT_SKILLS_DIR, realPath, realpathOrNull, userHome } from "./paths.js";
 import { tildify } from "./output.js";
@@ -207,6 +207,8 @@ export function planProjectTidy(root: string, { keep = {}, enabled = enabledHarn
         // A real copy the repo commits is the team's: never removed (a teammate's agent may read that folder), unless
         // you chose which copy to keep (doctor's "Keep the … copy, and change what git tracks", tidy --keep).
         if (!needed && !chosen && isShared((git ??= gitInfo(root))?.of(rel(e.path)))) continue;
+        // Antigravity (and any other noSymlink agent) ignores a symlink: leave that copy as a folder.
+        if (globalDirRequiresCopy(e.dir, enabled)) continue;
         steps.push(needed ? { kind: "replace", path: e.path, target: primary.path, ...differs } : { kind: "remove", path: e.path, ...differs });
       }
     }
@@ -230,7 +232,8 @@ function isSkillsDirPlugin(path: string): boolean {
  * identical real copies of one skill become one real copy plus links. The real
  * copy kept is the one in ~/.agents/skills (where `npx skills` installs), so
  * its lock file stays right. Links are never added or removed here: which
- * agents load a global skill is a choice, not a layout problem.
+ * agents load a global skill is a choice, not a layout problem. A copy in a
+ * folder that must stay a real copy (`globalDirRequiresCopy`) is left alone.
  */
 export function planGlobalTidy({ keep = {}, enabled = enabledHarnesses() }: { keep?: Record<string, string>; enabled?: HarnessId[] } = {}): TidyReport {
   const report: TidyReport = { plans: [], conflicts: [], skipped: [] };
@@ -248,15 +251,17 @@ export function planGlobalTidy({ keep = {}, enabled = enabledHarnesses() }: { ke
     hashReals(reals);
     // A `keep` folder with no copy picks nothing: differing copies stay a conflict.
     const kept = reals.find((r) => r.dir === keep[name]);
-    const primary = kept ?? reals.find((r) => r.dir === agents) ?? reals[0]!;
-    if (!kept && reals.some((r) => r.hash !== primary.hash)) {
-      report.conflicts.push(conflictOf(name, null, reals, enabled, globalReadsOf));
+    const primary = kept ?? reals.find((r) => r.dir === agents) ?? reals.find((r) => !globalDirRequiresCopy(r.dir, enabled)) ?? reals[0]!;
+    // Copies that must stay folders aren't duplicates tidy can fold, and they aren't a conflict tidy can resolve.
+    const foldable = reals.filter((r) => r.real === primary.real || !globalDirRequiresCopy(r.dir, enabled));
+    if (!kept && foldable.some((r) => r.hash !== primary.hash)) {
+      report.conflicts.push(conflictOf(name, null, foldable, enabled, globalReadsOf));
       continue;
     }
     const steps = reals
-      .filter((r) => r !== primary)
+      .filter((r) => r !== primary && r.real !== primary.real && !globalDirRequiresCopy(r.dir, enabled))
       .map((r): TidyStep => ({ kind: "replace", path: r.path, target: primary.path, ...(r.hash !== primary.hash ? { differs: true as const } : {}) }));
-    report.plans.push({ name, root: null, primary: primary.path, steps });
+    if (steps.length) report.plans.push({ name, root: null, primary: primary.path, steps });
   }
   return report;
 }
