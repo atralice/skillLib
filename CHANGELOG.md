@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.16.1](https://github.com/atralice/skillLib/compare/v1.16.0...v1.16.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* install --global --force backs up an edited global copy before it replaces it ([#157](https://github.com/atralice/skillLib/issues/157)) ([a4c3f34](https://github.com/atralice/skillLib/commit/a4c3f34c4bc352a4838c2318e7d6dd438c4dbc93))
+
 ## [1.16.0](https://github.com/atralice/skillLib/compare/v1.15.1...v1.16.0) (2026-12-08)
 
 
