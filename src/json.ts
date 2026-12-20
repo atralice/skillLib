@@ -232,6 +232,8 @@ export type InstallJson = {
   project?: ChangeJson;
   /** Global folders written, when `--global`. */
   global?: string[];
+  /** With `--global --force`: where a global copy's edits went before it was replaced; `skilllib restore <name>` puts them back. */
+  backedUp?: string;
 }[];
 
 /** `skilllib check --json`. Computed while the command runs. Nothing is stored. */
