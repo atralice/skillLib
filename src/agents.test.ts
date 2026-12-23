@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cli as cliIn } from "./cli.testing.js";
+import { cli as cliIn, endTempHome, tempHome } from "./testing.js";
 import { agentSkillState, installAgentSkill, removeAgentSkill } from "./agentSkill.js";
 import { setHarnesses } from "./config.js";
 import { findIssues } from "./health.js";
@@ -13,9 +12,6 @@ import { machineSkills } from "./sources.js";
 
 let tmp: string;
 let project: string;
-const realHome = process.env.HOME;
-// Node reads the home folder from USERPROFILE on Windows, HOME elsewhere.
-const realProfile = process.env.USERPROFILE;
 
 function skill(dir: string, description = "d") {
   mkdirSync(dir, { recursive: true });
@@ -33,22 +29,13 @@ function cli(...args: string[]): string {
 }
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "skilllib-agents-")));
-  process.env.HOME = tmp;
-  process.env.USERPROFILE = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, "home");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("agents", { state: "home" });
   project = join(tmp, "project");
   mkdirSync(join(project, ".git"), { recursive: true });
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = realHome;
-  if (realProfile === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = realProfile;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  endTempHome(tmp);
 });
 
 describe("the skilllib skill for agents", () => {

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { endTempHome, tempHome } from "./testing.js";
 import { writeState } from "./paths.js";
-import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { addSkill, blindSaid, blindWithoutGlobal, createSkill, strandedLinks, discardEdits, importSkill, linkAll, listBackups, nestedSkills, projectStatus, removeSkill, removeUntracked, restoreBackup, stash, syncProject, updateProject } from "./library.js";
 import { moveGlobalSkills } from "./move.js";
@@ -26,15 +26,9 @@ const lib = (name: string) => join(tmp, "home", "library", name);
 const local = (name: string) => join(project, ".claude", "skills", name);
 const stateOf = (name: string) => projectStatus(project).find((s) => s.name === name)?.state;
 
-const realHome = process.env.HOME;
-
 beforeEach(() => {
   forgetLatest();
-  tmp = mkdtempSync(join(tmpdir(), "skilllib-"));
-  process.env.HOME = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, "home");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("library", { state: "home", linked: true });
   setHarnesses(["claude-code"]);
   project = join(tmp, "project");
   mkdirSync(project);
@@ -43,9 +37,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = realHome;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  endTempHome(tmp);
 });
 
 describe("library", () => {

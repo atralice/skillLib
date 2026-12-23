@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { cli } from "./cli.testing.js";
+import { cli, endTempHome, tempHome } from "./testing.js";
 import { setHarnesses } from "./config.js";
 import { findIssues, runFix } from "./health.js";
 import { addSkill, importSkill, projectStatus, removeSkill, syncProject, updateProject } from "./library.js";
@@ -38,11 +37,7 @@ function clone(name: string, url: string): string {
 
 beforeEach(() => {
   forgetLatest();
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "skilllib-pins-")));
-  process.env.HOME = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, ".skilllib");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("pins");
   setHarnesses(["claude-code"]);
   writeSkill(join(tmp, "src", "alpha"), "v1");
   importSkill(join(tmp, "src", "alpha"));
@@ -50,7 +45,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
+  endTempHome(tmp);
 });
 
 test("remembering a project that's already listed doesn't rewrite the list", () => {

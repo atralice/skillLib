@@ -1,9 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { cli } from "./cli.testing.js";
+import { cli, endTempHome, tempHome } from "./testing.js";
 import { setHarnesses } from "./config.js";
 import { dropOutsideLinks, installGlobal, nameRootSkill, parseInstallSpec, findSkillDirs, skillNamed } from "./install.js";
 import { importSkill, librarySkillDir, listBackups, projectStatus, restoreBackup } from "./library.js";
@@ -11,7 +10,6 @@ import { keptGlobal } from "./config.js";
 
 let tmp: string;
 let project: string;
-const realHome = process.env.HOME;
 
 function skill(dir: string, name = "alpha") {
   mkdirSync(dir, { recursive: true });
@@ -19,19 +17,14 @@ function skill(dir: string, name = "alpha") {
 }
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "skilllib-install-")));
-  process.env.HOME = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, "home");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
+  tmp = tempHome("install", { state: "home" });
   setHarnesses(["claude-code"]);
   project = join(tmp, "project");
   mkdirSync(join(project, ".git"), { recursive: true });
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = realHome;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  endTempHome(tmp);
 });
 
 describe("parseInstallSpec", () => {

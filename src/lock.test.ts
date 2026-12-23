@@ -1,25 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { CLI, cli, cliWith } from "./cli.testing.js";
+import { CLI, cli, cliWith, endTempHome, tempHome } from "./testing.js";
 import { setHarnesses } from "./config.js";
 import { importSkill } from "./library.js";
 
 let tmp: string;
 let repo: string;
-const realHome = process.env.HOME;
-// Node reads the home folder from USERPROFILE on Windows, HOME elsewhere.
-const realProfile = process.env.USERPROFILE;
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "skilllib-lock-")));
-  process.env.HOME = tmp;
-  process.env.USERPROFILE = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, ".skilllib");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("lock");
   setHarnesses(["claude-code", "codex"]);
   mkdirSync(join(tmp, "src", "alpha"), { recursive: true });
   writeFileSync(join(tmp, "src", "alpha", "SKILL.md"), "---\ndescription: d\n---\nbody\n");
@@ -32,11 +23,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = realHome;
-  if (realProfile === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = realProfile;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  endTempHome(tmp);
 });
 
 /** Starts the CLI and does not wait: for two runs at the same moment. */

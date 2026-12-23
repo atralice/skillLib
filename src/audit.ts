@@ -1,7 +1,9 @@
 import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, join, relative, sep } from "node:path";
 import { plural, printable, truncate } from "./output.js";
-import { isDir, isSkillDir, skillDirsIn } from "./skills.js";
+import type { AuditJson } from "./json.js";
+import { realpathOrNull } from "./paths.js";
+import { isDir, isSkillDir, skillDirsIn, treeHash } from "./skills.js";
 
 /**
  * - bundled-packages: a node_modules folder in the skill, or a script that loads code from one
@@ -298,6 +300,36 @@ export function auditSkill(dir: string): Finding[] {
   walk(dir);
   // A skill must not be able to erase its own warning from the terminal.
   return found.map((f) => ({ ...f, file: printable(f.file), why: printable(f.why), excerpt: f.excerpt && printable(f.excerpt) }));
+}
+
+type AuditRow = AuditJson["skills"][number];
+export type AuditTarget = { name: string; where: AuditRow["where"][number]; path: string; source?: string };
+
+/** Checks many skills. The same content under one name counts once, with every place it is in. Most findings first. */
+export function auditAll(targets: AuditTarget[]): Pick<AuditJson, "checked" | "skills"> {
+  const seen = new Set<string>();
+  const rows = new Map<string, AuditRow>();
+  for (const t of targets) {
+    const real = realpathOrNull(t.path) ?? t.path;
+    if (seen.has(real)) continue; // a link and its target are one copy
+    seen.add(real);
+    let content = real;
+    try {
+      content = treeHash(t.path) ?? real;
+    } catch {
+      // a file that can't be read, which is a finding below
+    }
+    const findings = auditSkill(t.path);
+    // The findings are in the key: node_modules isn't in the hash.
+    const key = JSON.stringify([t.name, content, findings]);
+    const row: AuditRow = rows.get(key) ?? { name: t.name, where: [], source: undefined, paths: [], findings };
+    rows.set(key, row);
+    row.paths.push(t.path);
+    if (!row.where.includes(t.where)) row.where.push(t.where);
+    row.source ??= t.source;
+  }
+  const skills = [...rows.values()].filter((r) => r.findings.length).sort((a, b) => b.findings.length - a.findings.length || a.name.localeCompare(b.name));
+  return { checked: rows.size, skills };
 }
 
 /**

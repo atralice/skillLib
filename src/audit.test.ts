@@ -1,12 +1,11 @@
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CLI, cli as cliIn } from "./cli.testing.js";
+import { CLI, cli as cliIn, endTempHome, tempHome } from "./testing.js";
 import { installAgentSkill } from "./agentSkill.js";
 import { auditSkill, findingSaid } from "./audit.js";
 import { setHarnesses } from "./config.js";
@@ -19,8 +18,6 @@ import { machineSkills } from "./sources.js";
 
 let tmp: string;
 let repo: string;
-const realHome = process.env.HOME;
-const realProfile = process.env.USERPROFILE;
 
 const MD = "---\nname: x\ndescription: d\n---\nbody\n";
 
@@ -53,23 +50,14 @@ function cli(...args: string[]) {
 const audit = (...args: string[]) => cli("audit", ...args).data as AuditJson;
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "skilllib-audit-")));
-  process.env.HOME = tmp;
-  process.env.USERPROFILE = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, ".skilllib");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("audit");
   setHarnesses(["claude-code"]);
   repo = join(tmp, "code", "web");
   mkdirSync(join(repo, ".git"), { recursive: true });
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = realHome;
-  if (realProfile === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = realProfile;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  endTempHome(tmp);
 });
 
 describe("auditSkill", () => {

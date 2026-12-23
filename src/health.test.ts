@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { endTempHome, tempHome } from "./testing.js";
 import { addRoot, allowsTrackedLinks, allowTrackedLinks, discoverProjects, harnessesChosen, keptGlobal, setHarnesses, setHidden, setKeepGlobal, visibleProjects } from "./config.js";
 import { findIssues, runFix, usageIssues } from "./health.js";
 import { addSkill, createSkill, deleteGlobal, deleteLibrarySkill, importSkill, linkAll, linkGlobal, listBackups, projectStatus, restoreBackup } from "./library.js";
@@ -16,22 +16,14 @@ function skill(dir: string, body = "x") {
   writeFileSync(join(dir, "SKILL.md"), `---\ndescription: d\n---\n${body}\n`);
 }
 
-const realHome = process.env.HOME;
-
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), "skilllib-health-"));
-  process.env.HOME = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, "home");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("health", { state: "home", linked: true });
   setHarnesses(["claude-code"]);
   mkdirSync(join(tmp, ".claude", "skills"), { recursive: true });
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = realHome;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  endTempHome(tmp);
 });
 
 test("project folders are scanned for git repos, and hidden projects drop out", () => {

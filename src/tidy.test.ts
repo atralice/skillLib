@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { endTempHome, tempHome } from "./testing.js";
 import { setHarnesses } from "./config.js";
 import { addSkill, importSkill, linkEverywhere, listBackups, projectStatus, restoreBackup } from "./library.js";
 import { readManifest } from "./project.js";
@@ -11,7 +11,6 @@ import { forgetLatest } from "./versions.js";
 
 let tmp: string;
 let project: string;
-const realHome = process.env.HOME;
 
 function writeSkill(dir: string, body: string) {
   mkdirSync(dir, { recursive: true });
@@ -23,19 +22,13 @@ const tidyAll = (opts: Parameters<typeof applyTidy>[1] = { git: "go" }) => planP
 
 beforeEach(() => {
   forgetLatest();
-  tmp = mkdtempSync(join(tmpdir(), "skilllib-tidy-"));
-  process.env.HOME = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, "home");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("tidy", { state: "home", linked: true });
   project = join(tmp, "project");
   mkdirSync(project);
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = realHome;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  endTempHome(tmp);
 });
 
 describe("project tidy", () => {

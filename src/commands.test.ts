@@ -1,26 +1,18 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cli } from "./cli.testing.js";
+import { cli, endTempHome, tempHome } from "./testing.js";
 import { readConfig, setHarnesses, setHidden } from "./config.js";
 import { importSkill } from "./library.js";
 import { usageWindowOf } from "./commands.js";
 import { projectHere } from "./project.js";
 
 let tmp: string;
-const realHome = process.env.HOME;
-// Node reads the home folder from USERPROFILE on Windows, HOME elsewhere.
-const realProfile = process.env.USERPROFILE;
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "skilllib-commands-")));
-  process.env.HOME = tmp;
-  process.env.USERPROFILE = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, ".skilllib");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("commands");
   setHarnesses(["claude-code", "codex"]);
   mkdirSync(join(tmp, "src", "alpha"), { recursive: true });
   writeFileSync(join(tmp, "src", "alpha", "SKILL.md"), "---\ndescription: d\n---\nbody\n");
@@ -31,11 +23,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = realHome;
-  if (realProfile === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = realProfile;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  endTempHome(tmp);
 });
 
 describe("commands that need a project", () => {
