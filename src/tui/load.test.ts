@@ -35,7 +35,6 @@ beforeEach(() => {
 afterEach(() => {
   process.chdir(cwd);
   endTempHome(tmp);
-  delete process.env.SKILLLIB_HOME;
 });
 
 const local = (w: World, name: string) => usable(w, "app").find((u) => u.local && u.name === name)!;

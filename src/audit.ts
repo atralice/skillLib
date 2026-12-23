@@ -347,7 +347,13 @@ export function skillsUnder(root: string): { dirs: string[]; unread: string[] } 
         if (entry.name === ".git" || entry.name === "node_modules") continue;
         if (entry.isDirectory()) walk(path);
         // One step only: a link to "/" must not make this read the whole disk.
-        else if (entry.isSymbolicLink() && isDir(path)) dirs.push(...(isSkillDir(path) ? [path] : skillDirsIn(path)));
+        else if (entry.isSymbolicLink() && isDir(path)) {
+          try {
+            dirs.push(...(isSkillDir(path) ? [path] : skillDirsIn(path)));
+          } catch {
+            unread.push(path); // here, so the folders next to it are still read
+          }
+        }
       }
     } catch {
       unread.push(dir);

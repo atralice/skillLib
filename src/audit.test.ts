@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
 import { CLI, cli as cliIn, endTempHome, tempHome } from "./testing.js";
 import { installAgentSkill } from "./agentSkill.js";
-import { auditSkill, findingSaid } from "./audit.js";
+import { auditSkill, findingSaid, skillsUnder } from "./audit.js";
 import { setHarnesses } from "./config.js";
 import { findIssues, runFix } from "./health.js";
 import { installSources, parseInstallSpec } from "./install.js";
@@ -389,6 +389,19 @@ describe("audit", () => {
     expect(r.data).toMatchObject({ checked: 1, unread: [join(folder, "closed")] });
     // One folder's trouble doesn't hide that the next has no skills.
     expect(withEmpty.data).toEqual({ error: expect.stringContaining("no SKILL.md") });
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a linked folder it can't open is named, and the skills on both sides of it are still found", () => {
+    const folder = join(tmp, "mixed");
+    const closed = join(tmp, "closed");
+    skill(join(folder, "a-skill"));
+    skill(join(folder, "z-skill"));
+    mkdirSync(closed);
+    symlinkSync(closed, join(folder, "link"));
+    chmodSync(closed, 0);
+    const r = skillsUnder(folder);
+    chmodSync(closed, 0o700);
+    expect([r.dirs.sort(), r.unread]).toEqual([[join(folder, "a-skill"), join(folder, "z-skill")], [join(folder, "link")]]);
   });
 
   test("checks a plugin that only this repo's settings turn on", () => {
