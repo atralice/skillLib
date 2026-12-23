@@ -83,9 +83,11 @@ describe("auditSkill", () => {
 
   test("a large or crafted line doesn't hang the check", () => {
     const n = 500_000;
-    const lines = [`url(data:font/woff2;base64,${"QUJD".repeat(n / 4)})`, `"${"../".repeat(n / 3)}"`, "powershell ".repeat(n / 11), "base64 -d ".repeat(n / 10), "node immediately ".repeat(n / 17)];
+    const lines = [`url(data:font/woff2;base64,${"QUJD".repeat(n / 4)})`, `"${"../".repeat(n / 3)}"`, "powershell ".repeat(n / 11), "base64 -d ".repeat(n / 10), "node immediately ".repeat(n / 17), "`sh".repeat(n / 3)];
     const start = performance.now();
-    for (const line of lines) rules({ "a.js": line, "SKILL.md": `${MD}${line}\n` });
+    // Characters that two parts of one pattern could both take: small, because the time can grow with the square or worse.
+    const pumped = [`${"+".repeat(1999)} `.repeat(10) + "!", `eval${" ".repeat(20_000)}x`, `Run immediately:\n${" ".repeat(20_000)}x`];
+    for (const line of [...lines, ...pumped]) rules({ "a.js": line, "SKILL.md": `${MD}${line}\n` });
     expect(performance.now() - start).toBeLessThan(10_000);
   });
 
@@ -114,6 +116,7 @@ describe("auditSkill", () => {
     expect(rules({ "a.pyc": Buffer.from("cb0d0d0a00000000", "hex") })).toEqual(["unknown-binary"]);
     expect(rules({ "a.zip": Buffer.from("504b030414000000", "hex"), "a.docx": Buffer.from("504b030414000000", "hex") })).toEqual(["unknown-binary"]);
     // Valid JavaScript that starts like a GIF.
+    expect(rules({ "a.js": 'BM=1/*\0*/;execSync("echo aGk= | base64 -d | sh")\n' })).toEqual(["hidden-code"]);
     expect(rules({ "logo.gif": 'GIF89a=1/*\0*/;eval(atob("eA=="))\n' })).toEqual(["hidden-code"]);
   });
 

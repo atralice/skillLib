@@ -27,7 +27,7 @@ export type Finding = {
 
 /** Larger scripts aren't read. They are reported, so padding a file doesn't hide it. */
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
-/** Larger images and videos aren't searched for code. */
+/** Larger images and videos are reported, not searched for code. */
 const MAX_ASSET_BYTES = 32 * 1024 * 1024;
 const EXCERPT_CHARS = 160;
 
@@ -39,7 +39,7 @@ const PROGRAM_MAGIC = ["7f454c46", "feedface", "feedfacf", "cefaedfe", "cffaedfe
 
 /** The first bytes of binary files a skill has good reason to ship: images, fonts, sound, video, PDF, 3D models, and .DS_Store. */
 const ASSET_MAGIC =
-  /^(?:89504e47|47494638|ffd8ff|52494646|00000100|424d|49492a00|4d4d002a|38425053|774f4646|774f4632|00010000|4f54544f|74746366|25504446|494433|fff[23b]|4f676753|664c6143|1a45dfa3|.{8}66747970|676c5446|424c454e444552|0000000142756431)/;
+  /^(?:89504e47|47494638(?:37|39)61|ffd8ff|52494646|00000100|424d.{8}00000000|49492a00|4d4d002a|38425053|774f4646|774f4632|00010000|4f54544f|74746366|25504446|494433|fff[23b]|4f676753|664c6143|1a45dfa3|.{8}66747970|676c5446|424c454e444552|0000000142756431)/;
 /** zip, gzip, bzip2, xz, zstd, 7z, rar. */
 const ARCHIVE_MAGIC = /^(?:504b0304|1f8b|425a68|fd377a585a00|28b52ffd|377abcaf271c|526172211a07)/;
 /** Office files are zip archives. A plain .zip isn't let through: Python runs one. */
@@ -47,30 +47,47 @@ const OFFICE = /^\.(?:docx|xlsx|pptx|dotx|xltx|potx|odt|ods|odp|epub)$/i;
 
 const RUNS_TEXT = [
   // Case matters here: "function (" is in every script.
-  /\bFunction\s*\(|\brunIn(?:This|New)?Context\b|\bnew\s+(?:vm\.)?Script\s*\(|\beval\s*\)?\s*(?:\?\.)?\s*\(/,
+  /\bFunction\s*\(|\brunIn(?:This|New)?Context\b|\bnew\s+(?:vm\.)?Script\s*\(|\beval\s*(?:\)\s*)?(?:\?\.\s*)?\(/,
   /\bexec\s*\(\s*(?:compile|base64|zlib|codecs|marshal|bytes)\b|\bInvoke-Expression\b|\biex\b/i,
 ];
 const runsText = (line: string) => RUNS_TEXT.some((r) => r.test(line));
 const UNPACKS_TEXT =
   /\batob\s*\(|["'`]base64(?:url)?["'`]|\bb64decode\b|\binflate(?:Raw)?(?:Sync)?\b|\bgunzip(?:Sync)?\b|\bbrotliDecompress|\bzlib\.decompress\b|\bmarshal\.loads\b|\bFromBase64String\b/i;
 
-const DECODE = String.raw`\bbase64\s+(?:-d|-D|-di|--decode)\b`;
-const SHELL = String.raw`(?:ba|z|da|k)?sh\b`;
-/** One line that decodes and runs in a shell: into a pipe, or inside $(...), <(...) or backticks. */
-const SHELL_DECODES = new RegExp(
-  [
-    String.raw`${DECODE}[^\n]{0,300}\|\s*(?:sudo\s+)?(?:/usr/bin/env\s+)?(?:/[\w./-]{1,60}/)?${SHELL}`,
-    String.raw`(?:\beval|\bsource|\b${SHELL})[^\n]{0,20}(?:\$\(|<\(|${"`"})[^\n]{0,300}${DECODE}`,
-    String.raw`\bpowershell(?:\.exe)?\b[^\n]{0,300}\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{16,}`,
-  ].join("|"),
-  "i",
-);
+const DECODE = /\bbase64\s+(?:-d|-D|-di|--decode)\b/gi;
+const INTO_SHELL = /\|\s*(?:sudo\s+)?(?:\/usr\/bin\/env\s+)?(?:\/[\w./-]{1,60}\/)?(?:ba|z|da|k)?sh\b/gi;
+/** $(...), <(...) or backticks that a shell runs. */
+const SHELL_OPENS = /(?<=(?:\beval|\bsource|\b(?:ba|z|da|k)?sh\b)[^\n]{0,20})(?:\$\(|<\(|`)/gi;
+const POWERSHELL = /\bpowershell(?:\.exe)?\b/gi;
+const ENCODED_COMMAND = /\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{16,}/gi;
+
+/** Whether `then` comes at most 300 characters after `first`. One pass over each: one regex for both is slow on a crafted line. */
+function follows(line: string, first: RegExp, then: RegExp): boolean {
+  const ends = [...line.matchAll(first)].map((m) => m.index + m[0].length);
+  if (!ends.length) return false;
+  let i = 0;
+  for (const m of line.matchAll(then)) {
+    while (i < ends.length && ends[i]! <= m.index) i++;
+    if (i && m.index - ends[i - 1]! <= 300) return true;
+  }
+  return false;
+}
+
+/** One line that decodes and runs in a shell. */
+const shellDecodes = (line: string) => follows(line, DECODE, INTO_SHELL) || follows(line, SHELL_OPENS, DECODE) || follows(line, POWERSHELL, ENCODED_COMMAND);
 
 /** What may stand before a long run of base64: a data: URI of something an agent can't run. */
 const MEDIA_URI = /data:(?:image|font|audio|video|application\/(?:x-)?font)[\w./+-]*(?:;[\w=.-]+)*;base64,$/i;
 const BLOB_CHARS = 2000;
-/** A line of a wrapped blob: base64 only, but for the quotes, commas and "+" that join strings. */
-const BLOB_LINE = /^[\s"'`,+(\[\\]*([A-Za-z0-9+/_-]{40,})={0,2}[\s"'`,+)\];\\]*$/;
+/**
+ * The length of base64 on a line of a wrapped blob, or 0: one long run, and only the quotes, commas and "+" that join
+ * strings. Not one regex: "+" is base64 and a joiner, and a pattern with both backtracks for minutes on a line of them.
+ */
+function blobPart(line: string): number {
+  if (/[^A-Za-z0-9+/_=\s"'`,()[\];\\-]/.test(line)) return 0;
+  const runs = (line.match(/[A-Za-z0-9+/_-]+/g) ?? []).filter((r) => r !== "+");
+  return runs.length === 1 && runs[0]!.length >= 40 ? runs[0]!.length : 0;
+}
 
 /**
  * Long runs of base64 (or base64url): the payload itself, whatever runs it. On one line, or wrapped over several.
@@ -87,7 +104,7 @@ function encodedBlobs(lines: string[]): number[] {
         return;
       }
     }
-    const part = BLOB_LINE.exec(line)?.[1]?.length ?? 0;
+    const part = blobPart(line);
     const before = wrapped;
     wrapped = part ? wrapped + part : 0;
     if (before < BLOB_CHARS && wrapped >= BLOB_CHARS) at.push(i);
@@ -115,8 +132,9 @@ const RUNS_ON_LOAD = /(?:^|\s)!`[^`]+`|^\s*```!|^\s*!\s+["']?[\w.$~/-]/;
 
 const AT_ONCE_LINE = new RegExp(AT_ONCE, "i");
 const COMMAND_LINE = new RegExp(COMMAND, "i");
+const STARTS_COMMAND = new RegExp(`^${COMMAND}`, "i");
 /** A line that is a command: in a list, in backticks or after a prompt sign, but not in a sentence. */
-const BARE_COMMAND = new RegExp(String.raw`^\s*(?:[-*]\s+|\d+[.)]\s+)?[$>${"`"}\s]*${COMMAND}`, "i");
+const isBareCommand = (line: string) => STARTS_COMMAND.test(line.trimStart().replace(/^(?:[-*]|\d+[.)])\s+/, "").replace(/^[$>`\s]+/, ""));
 const FENCE = /^\s*(?:```|~~~)/;
 
 /** "Immediately after installing, run:" with the command on a line of its own below, usually in a code block. */
@@ -131,7 +149,7 @@ function commandBelow(lines: string[], at: number): string | null {
       if (fenced) return null;
       fenced = true;
       read = 0;
-    } else if ((fenced ? COMMAND_LINE : BARE_COMMAND).test(line)) return line.trim();
+    } else if (fenced ? COMMAND_LINE.test(line) : isBareCommand(line)) return line.trim();
   }
   return null;
 }
@@ -167,7 +185,12 @@ function isProgram(start: Buffer): boolean {
   return start.length >= 64 && start.toString("latin1", 0, 2) === "MZ" && start.includes(0);
 }
 
+/** Names that agents run or read as text. No extension too: a shell or Node runs those. */
+const RUNNABLE = /^(?:\.(?:[cm]?[jt]sx?|pyw?|rb|pl|php|lua|(?:ba|z|fi|k)?sh|command|psm?1|bat|cmd|vbs|mdx?|markdown))?$/i;
+
 function isAsset(start: Buffer, file: string): boolean {
+  // "GIF89a=1" and "BM=1" are also valid JavaScript. No script starts with a zero byte, as Finder's .DS_Store does.
+  if (start[0] !== 0 && RUNNABLE.test(extname(file))) return false;
   const magic = start.subarray(0, 12).toString("hex");
   return ASSET_MAGIC.test(magic) || (magic.startsWith("504b0304") && OFFICE.test(extname(file)));
 }
@@ -176,7 +199,7 @@ function checkSkillMd(file: string, lines: string[]): Finding[] {
   const below = new Map(lines.flatMap((_, i) => ((c) => (c ? [[i, c] as const] : []))(commandBelow(lines, i))));
   const now = matching(lines, (l, i) => RUN_NOW.test(l) || below.has(i));
   // Prose can name a decoder in one place and eval in another. A command that decodes and runs, or the payload, can't be prose.
-  const hidden = [...new Set([...matching(lines, (l) => SHELL_DECODES.test(l)), ...encodedBlobs(lines)])].sort((a, b) => a - b);
+  const hidden = [...new Set([...matching(lines, (l) => shellDecodes(l)), ...encodedBlobs(lines)])].sort((a, b) => a - b);
   return [
     ...onLines("run-now", file, "tells the agent to run something at once", lines, now, (i) => (below.has(i) ? `${truncate(lines[i]!.trim(), 80)} ${below.get(i)}` : lines[i]!.trim())),
     ...onLines("runs-on-load", file, "has a command that some agents run as the skill loads", lines, matching(lines, (l) => RUNS_ON_LOAD.test(l))),
@@ -185,7 +208,7 @@ function checkSkillMd(file: string, lines: string[]): Finding[] {
 }
 
 function checkCode(file: string, text: string, lines: string[]): Finding[] {
-  const shell = matching(lines, (l) => SHELL_DECODES.test(l));
+  const shell = matching(lines, (l) => shellDecodes(l));
   const hidden = shell.length ? shell : UNPACKS_TEXT.test(text) ? matching(lines, runsText) : [];
   return [
     ...onLines("hidden-code", file, "unpacks encoded text and runs text as code", lines, hidden),
@@ -201,7 +224,7 @@ function checkText(file: string, text: string): Finding[] {
   if (basename(file).toLowerCase() === "skill.md") return checkSkillMd(file, lines);
   // Other Markdown is documentation, which quotes most patterns without running them. But agents follow it, so
   // a command that decodes and runs still counts.
-  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return onLines("hidden-code", file, "holds a command that decodes and runs text", lines, matching(lines, (l) => SHELL_DECODES.test(l)));
+  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return onLines("hidden-code", file, "holds a command that decodes and runs text", lines, matching(lines, (l) => shellDecodes(l)));
   return checkCode(file, text, lines);
 }
 
@@ -217,10 +240,11 @@ function checkFile(path: string, file: string): Finding[] {
   }
   if (isAsset(start, file)) {
     // A script can start like a GIF and still run. Only the code pattern counts: photos hold base64 thumbnails.
-    if (size > MAX_ASSET_BYTES) return [];
+    if (size > MAX_ASSET_BYTES) return [{ rule: "unknown-binary", file, why: `is a media file over ${MAX_ASSET_BYTES / 1024 / 1024}MB, too big to check` }];
     const text = readFileSync(path, "latin1");
-    const lines = UNPACKS_TEXT.test(text) ? text.split(/\r?\n/) : [];
-    return onLines("hidden-code", file, "looks like media, but unpacks encoded text and runs text as code", lines, matching(lines, runsText));
+    const unpacks = UNPACKS_TEXT.test(text);
+    const lines = text.split(/\r?\n/);
+    return onLines("hidden-code", file, "looks like media, but unpacks encoded text and runs it", lines, matching(lines, (l) => (unpacks && runsText(l)) || shellDecodes(l)));
   }
   // One zero byte in a comment doesn't stop Node from running a script, so it mustn't stop the check.
   const found = size > MAX_TEXT_BYTES ? [] : checkText(file, readFileSync(path, "utf-8"));
