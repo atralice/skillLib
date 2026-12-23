@@ -73,6 +73,8 @@ const rows: (() => Row)[] = [
   () => ({ name: "usage", args: ["usage"], code: 0 }),
   () => ({ name: "doctor", args: ["doctor"], code: 0 }),
   () => ({ name: "check", args: ["check"], code: 0 }),
+  () => ({ name: "audit", args: ["audit"], code: 0 }),
+  () => ({ name: "audit of a skill that isn't here", args: ["audit", "nope"], code: 1, error: true }),
   () => ({ name: "agent-skill", args: ["agent-skill"], code: 0 }),
   () => ({ name: "version", args: ["version"], code: 0 }),
   () => ({ name: "help", args: ["help"], code: 0 }),

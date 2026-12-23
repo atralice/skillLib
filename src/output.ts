@@ -2,6 +2,7 @@ import { resolve, sep } from "node:path";
 import { realPath, userHome } from "./paths.js";
 import type {
   AgentSkillJson,
+  AuditJson,
   AllChangesJson,
   ChangesJson,
   ApplyJson,
@@ -64,6 +65,7 @@ type JsonOutputs = {
   "global remove": GlobalRemoveJson;
   usage: UsageJson;
   check: CheckJson;
+  audit: AuditJson;
   plugin: PluginJson;
   "agent-skill": AgentSkillJson;
   harnesses: HarnessesJson;

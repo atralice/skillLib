@@ -11,12 +11,13 @@
  * tsc flags a field these types don't declare.
  */
 import type { AgentSkillState } from "./agentSkill.js";
+import type { Finding, FindingRule } from "./audit.js";
 import type { GitState } from "./git.js";
 import type { HarnessId } from "./harnesses.js";
 import type { Change, SkillState } from "./library.js";
 import type { SourceKind } from "./sources.js";
 
-export type { AgentSkillState, GitState, HarnessId, SkillState, SourceKind };
+export type { AgentSkillState, Finding, FindingRule, GitState, HarnessId, SkillState, SourceKind };
 
 /*
  * What agents read (`status --json`, `list --json`). Agents pay for every
@@ -143,6 +144,8 @@ export type ImportJson = {
   /** Missing when the folder has no SKILL.md. */
   name?: string;
   status: "added" | "updated" | "unchanged" | "exists" | "no SKILL.md";
+  /** Signs of a malicious skill. `import` reports them and still imports: the folder is already yours. */
+  findings?: Finding[];
 }[];
 
 /** `skilllib doctor [--fix] --json` */
@@ -232,9 +235,28 @@ export type InstallJson = {
   project?: ChangeJson;
   /** Global folders written, when `--global`. */
   global?: string[];
+  /** Signs of a malicious skill. The skill is `skipped` for them unless `--allow-risky`. */
+  findings?: Finding[];
   /** With `--global --force`: where a global copy's edits went before it was replaced; `skilllib restore <name>` puts them back. */
   backedUp?: string;
 }[];
+
+/** `skilllib audit [name|folder...] [--all] --json`. It reads files and changes nothing. */
+export type AuditJson = {
+  /** Different skills checked. The same content in several places counts once. */
+  checked: number;
+  /** How to read the findings. */
+  note: string;
+  /** Only the skills with findings. */
+  skills: {
+    name: string;
+    where: ("library" | "global" | "repo" | "folder")[];
+    /** Where it came from, when that's known. */
+    source?: string;
+    paths: string[];
+    findings: Finding[];
+  }[];
+};
 
 /** `skilllib check --json`. Computed while the command runs. Nothing is stored. */
 export type CheckJson = {

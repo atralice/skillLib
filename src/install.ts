@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { auditSkill, findingSaid, type Finding } from "./audit.js";
 import { enabledHarnesses, setKeepGlobal } from "./config.js";
 import { globalInstallDirs } from "./harnesses.js";
 import { addSkill, entryExists, importSkill, isLink, linkDir, stash, type Change } from "./library.js";
@@ -73,6 +74,8 @@ export function parseInstallSpec(input: string): InstallSpec | null {
     const url = new URL(asUrl);
     const host = url.hostname.replace(/^www\./, "");
     const parts = url.pathname.split("/").filter(Boolean);
+    // skills.sh/site/<host>/<skill>: hosted on any website, not on GitHub. "site" isn't an owner.
+    if (host === "skills.sh" && parts[0] === "site") return null;
     if (host === "skills.sh" && parts.length >= 2) text = parts.length >= 3 ? `${parts[0]}/${parts[1]}@${parts.slice(2).join("/")}` : `${parts[0]}/${parts[1]}`;
     else if (host === "github.com" && parts.length >= 2) {
       const repo = parts[1]!.replace(/\.git$/, "");
@@ -241,6 +244,8 @@ export type InstalledSkill = {
   project?: Change;
   /** Global folders the skill was written to. */
   global?: string[];
+  /** What the check found. Without --allow-risky, the reason the skill was skipped. */
+  findings?: Finding[];
   /** Where a global copy's edits went before --force replaced it; `skilllib restore` puts them back. */
   backedUp?: string;
 };
@@ -286,18 +291,26 @@ export function installGlobal(name: string, { force = false } = {}): { ok: true;
   return { ok: true, dirs: wrote, ...(backedUp ? { backedUp } : {}) };
 }
 
-/** Imports skill folders into the library, then into this project or the global folders. */
+/**
+ * Imports skill folders into the library, then into this project or the global folders. Each is checked first:
+ * one with findings goes nowhere, not even the library, unless `allowRisky`. `force` doesn't allow it.
+ */
 export function installFound(
   dirs: string[],
   source: string,
-  { force = false, global = false, allowTracked = false }: { force?: boolean; global?: boolean; allowTracked?: boolean } = {},
+  { force = false, global = false, allowTracked = false, allowRisky = false }: { force?: boolean; global?: boolean; allowTracked?: boolean; allowRisky?: boolean } = {},
 ): InstalledSkill[] {
   const root = global ? null : projectHere();
   const label = source.startsWith("/") || source.startsWith(".") ? source : `skills.sh: ${source}`;
   return dirs.map((dir) => {
+    // The download, not the copy: copySkill leaves node_modules out, and that folder is a sign.
+    const findings = auditSkill(dir);
+    if (findings.length && !allowRisky) {
+      return { name: basename(dir), source, status: "skipped", reason: `not installed, it looks risky: ${findings.map(findingSaid).join("; ")} (pass --allow-risky if you trust it)`, findings };
+    }
     const imported = importSkill(dir, { force });
     if (imported.status !== "exists") recordOrigin(imported.name, label);
-    const row: InstalledSkill = { name: imported.name, source, status: imported.status };
+    const row: InstalledSkill = { name: imported.name, source, status: imported.status, ...(findings.length ? { findings } : {}) };
     if (imported.status === "exists") {
       row.reason = "the library already has a different version (pass --force)";
       return row;
@@ -321,6 +334,11 @@ export function installFound(
     }
     return row;
   });
+}
+
+/** Search hits `install` can take: a GitHub repo's. skills.sh also lists skills that any website serves. */
+export function installSources(hits: SkillHit[]): string[] {
+  return hits.map((h) => `${h.source}@${h.skillId}`).filter((s) => parseInstallSpec(s) !== null);
 }
 
 /** Local folder, or a downloaded GitHub repo. `many` is a repo with several skills and no name picked. */

@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { enabledHarnesses } from "./config.js";
 import { globalInstallDirs, HARNESSES, type HarnessId } from "./harnesses.js";
@@ -26,6 +26,11 @@ function shippedSkill(): string {
  */
 export function agentSkillDirs(enabled: HarnessId[] = enabledHarnesses()): string[] {
   return globalInstallDirs(enabled).map((d) => join(d, AGENT_SKILL_NAME));
+}
+
+/** Exactly the skill skilllib ships, and no other file: the marker alone could be anyone's. */
+export function isShippedSkill(dir: string): boolean {
+  return isOurs(dir) && readdirSync(dir).every((f) => ["SKILL.md", OWN_SKILL_MARKER, ".DS_Store"].includes(f)) && readFileSync(join(dir, "SKILL.md"), "utf-8") === shippedSkill();
 }
 
 function isOurs(dir: string): boolean {
