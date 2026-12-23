@@ -256,6 +256,8 @@ export type AuditJson = {
     paths: string[];
     findings: Finding[];
   }[];
+  /** Folders under a given path that couldn't be opened, so they weren't checked. The command then exits 1. */
+  unread?: string[];
 };
 
 /** `skilllib check --json`. Computed while the command runs. Nothing is stored. */

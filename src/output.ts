@@ -107,6 +107,11 @@ export function tildify(path: string): string {
   return path.replace(/\\/g, "/");
 }
 
+/** Text from a skill, safe to print: terminal control codes and invisible direction marks become "\uFFFD". */
+export function printable(s: string): string {
+  return s.replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "\uFFFD");
+}
+
 export function truncate(s: string, max: number): string {
   const line = s.replace(/\s+/g, " ");
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
