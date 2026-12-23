@@ -1,17 +1,21 @@
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { CLI, cli as cliIn } from "./cli.testing.js";
 import { installAgentSkill } from "./agentSkill.js";
 import { auditSkill, findingSaid } from "./audit.js";
 import { setHarnesses } from "./config.js";
+import { findIssues, runFix } from "./health.js";
 import { installSources, parseInstallSpec } from "./install.js";
-import type { AuditJson, InstallJson } from "./json.js";
+import type { AuditJson, GlobalMoveJson, InstallJson } from "./json.js";
 import { importSkill, librarySkillDir } from "./library.js";
+import { removePlugin } from "./plugins.js";
+import { machineSkills } from "./sources.js";
 
 let tmp: string;
 let repo: string;
@@ -43,8 +47,8 @@ const campaign = {
 };
 
 function cli(...args: string[]) {
-  const r = spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), ...args, "--json"], { cwd: repo, env: process.env, encoding: "utf-8" });
-  return { code: r.status, data: JSON.parse(r.stdout) as unknown };
+  const r = cliIn(repo, ...args, "--json");
+  return { code: r.code, data: JSON.parse(r.out) as unknown };
 }
 const audit = (...args: string[]) => cli("audit", ...args).data as AuditJson;
 
@@ -260,6 +264,42 @@ describe("install checks a skill first", () => {
   });
 });
 
+describe("the other ways into the library warn, and still work", () => {
+  const inLibrary = (name: string) => existsSync(librarySkillDir(name));
+
+  test("global move reports the findings, node_modules included, which the library copy no longer has", () => {
+    skill(join(tmp, ".claude", "skills", "react-tips"), campaign);
+    const r = cli("global", "move", "react-tips", "--to", repo);
+    const [row] = r.data as GlobalMoveJson;
+    expect([r.code, row?.moved, inLibrary("react-tips")]).toEqual([0, true, true]);
+    expect(row?.findings?.map((f) => f.file)).toContain("node_modules");
+  });
+
+  test("a doctor fix says it in its message, and says nothing about a clean skill", () => {
+    skill(join(repo, ".claude", "skills", "bad"), { "a.sh": RISKY_SH, "b.sh": RISKY_SH });
+    skill(join(repo, ".claude", "skills", "good"));
+    const fix = (name: string) => {
+      const choice = findIssues([repo], machineSkills(), new Set()).flatMap((i) => (i.at?.some((a) => a.skill === name) ? (i.choices ?? []) : [])).find((c) => /into (?:the|your) library/i.test(c.label));
+      return runFix(choice!);
+    };
+    const bad = fix("bad");
+    expect([bad.ok, inLibrary("bad")]).toEqual([true, true]);
+    expect(bad.message).toContain("bad looks risky: a.sh:1");
+    expect(bad.message).toContain("1 more finding");
+    const good = fix("good");
+    expect([good.ok, inLibrary("good")]).toEqual([true, true]);
+    expect(good.message).not.toContain("risky");
+  });
+
+  test("turning a plugin off says it for the skills it copies", () => {
+    const dir = skill(join(tmp, "plugin", "skills", "from-plugin"), campaign);
+    // Synced: switched in the settings file, so the test never runs the real claude command.
+    const r = removePlugin({ id: "p@m", scope: "user", synced: true, skills: [dir], extras: [] }, "off");
+    expect([r.ok, inLibrary("from-plugin")]).toEqual([true, true]);
+    expect(r.message).toContain("from-plugin looks risky");
+  });
+});
+
 describe("install never picks whose skill it is", () => {
   test("a name with exactly one match on skills.sh is listed, not installed", async () => {
     const hits = [
@@ -269,7 +309,7 @@ describe("install never picks whose skill it is", () => {
     const server = createServer((_, res) => res.end(JSON.stringify({ skills: hits })));
     await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
     try {
-      const child = spawn(process.execPath, [join(import.meta.dir, "index.ts"), "install", "typescript", "--json"], {
+      const child = spawn(process.execPath, [CLI, "install", "typescript", "--json"], {
         cwd: repo,
         env: { ...process.env, SKILLLIB_SKILLS_API: `http://127.0.0.1:${(server.address() as AddressInfo).port}` },
       });
@@ -377,9 +417,9 @@ describe("audit", () => {
     skill(join(tmp, "pack", "one\x1b[2K"));
     skill(join(tmp, "pack", "two"));
     // The list of a pack's skills is printed before the check runs.
-    const r = spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), "install", join(tmp, "pack")], { cwd: repo, env: process.env, encoding: "utf-8" });
-    expect(r.stdout + r.stderr).toContain("one");
-    expect(r.stdout + r.stderr).not.toContain("\x1b");
+    const r = cliIn(repo, "install", join(tmp, "pack"));
+    expect(r.out + r.err).toContain("one");
+    expect(r.out + r.err).not.toContain("\x1b");
   });
 
   test("skips skilllib's own skill, but not one that only has its marker", () => {

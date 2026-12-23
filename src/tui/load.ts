@@ -44,6 +44,7 @@ import {
   type ProjectSkill,
   trackBlocker,
 } from "../library.js";
+import { riskNote } from "../audit.js";
 import { moveGlobalSkills } from "../move.js";
 import { PROJECT_SKILLS_DIR, realPath } from "../paths.js";
 import { knownProjects, personalPinsFile, pinsIn, projectHere, readableRoots, readManifest, rememberProjects, type Manifest } from "../project.js";
@@ -398,7 +399,7 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
       : result(c, repo);
   const toLibrary = (path: string) => {
     const r = importSkill(path, { force: true });
-    return r.status === "unchanged" ? `${r.name} is already the same in your library` : `${r.name} v${latestVersion(r.name)?.version} is in your library`;
+    return r.status === "unchanged" ? `${r.name} is already the same in your library` : `${r.name} v${latestVersion(r.name)?.version} is in your library${riskNote(r)}`;
   };
 
   return {
@@ -484,7 +485,7 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
           text:
             [summary, ...(left.length ? [`${left.join(", ")} now point${left.length === 1 ? "s" : ""} at nothing: remove ${left.length === 1 ? "it" : "them"}`] : []), ...results.filter((mv) => !mv.moved).map((mv) => `${mv.name}: ${mv.reason}`)]
               .filter(Boolean)
-              .join("; ") || "Nothing moved",
+              .join("; ").concat(...results.map(riskNote)) || "Nothing moved",
         };
       };
       const results = attempt();
@@ -538,15 +539,16 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
       );
       if (cant.length) return failed(`${id} kept, nothing changed: ${cant.join("; ")}`);
       // Copies in, recording the plugin as their origin.
-      const imported = p.skills.map((s) => ({ name: s.name, status: importSkill(s.path).status }));
+      const imported = p.skills.map((s) => importSkill(s.path));
+      const risk = imported.map(riskNote).join("");
       // Skills you already had keep the origin they have.
       for (const r of imported) if (r.status !== "unchanged") recordOrigin(r.name, `plugin: ${id}`);
       // Adding them asks about links git-tracked folders held back, as Add to repos does.
       const added = repos.length ? addMany(repos, p.skills.map((s) => s.name)) : { result: "", skipped: [], notes: [] };
       // Only remove the plugin once every repo you picked has its skills.
-      if (added.skipped.length) return failed(`${id} kept: ${added.skipped.join("; ")}`);
+      if (added.skipped.length) return failed(`${id} kept: ${added.skipped.join("; ")}${risk}`);
       const n = p.skills.length;
-      const copied = `${n} skill${n === 1 ? " from " + id + " is" : "s from " + id + " are"} in your library${repos.length ? ` and in ${repos.join(", ")}` : ""}`;
+      const copied = `${n} skill${n === 1 ? " from " + id + " is" : "s from " + id + " are"} in your library${repos.length ? ` and in ${repos.join(", ")}` : ""}${risk}`;
       const notes = added.notes.length ? `; ${added.notes.join("; ")}` : "";
       const then = followUp(added.result);
       const done = (message: string): Result => (then ? { message: message + notes, then } : message + notes);

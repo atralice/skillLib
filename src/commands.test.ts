@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cli } from "./cli.testing.js";
 import { readConfig, setHarnesses, setHidden } from "./config.js";
 import { importSkill } from "./library.js";
 import { usageWindowOf } from "./commands.js";
@@ -12,12 +13,6 @@ let tmp: string;
 const realHome = process.env.HOME;
 // Node reads the home folder from USERPROFILE on Windows, HOME elsewhere.
 const realProfile = process.env.USERPROFILE;
-
-/** Runs the CLI from source in `cwd` (not a terminal, so bare `skilllib` is the piped overview). */
-function cli(cwd: string, ...args: string[]) {
-  const r = spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), ...args], { cwd, env: { ...process.env }, encoding: "utf-8" });
-  return { code: r.status, out: r.stdout, err: r.stderr };
-}
 
 beforeEach(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), "skilllib-commands-")));

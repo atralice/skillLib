@@ -179,6 +179,8 @@ export type GlobalMoveJson = {
   reason?: string;
   /** Links in a repo's packages now pointing at nothing (the repo's own copy serves them): remove them. */
   left?: string[];
+  /** Signs of a malicious skill, when this put it in your library (missing when it was already there). They don't stop the move. */
+  findings?: Finding[];
   projects: { project: string; path: string; change: ChangeJson }[];
 }[];
 

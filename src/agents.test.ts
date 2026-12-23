@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cli as cliIn } from "./cli.testing.js";
 import { agentSkillState, installAgentSkill, removeAgentSkill } from "./agentSkill.js";
 import { setHarnesses } from "./config.js";
 import { findIssues } from "./health.js";
@@ -21,20 +22,14 @@ function skill(dir: string, description = "d") {
   writeFileSync(join(dir, "SKILL.md"), `---\ndescription: ${description}\n---\nbody\n`);
 }
 
-/** Runs the CLI from source in `project`, returning stdout (stderr is kept apart). */
-function cli(...args: string[]): string {
-  return execFileSync(process.execPath, [join(import.meta.dir, "index.ts"), ...args], {
-    cwd: project,
-    env: { ...process.env },
-    encoding: "utf-8",
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-}
+/** Runs the CLI in `project`: its exit code, stdout and stderr. */
+const run = (...args: string[]) => cliIn(project, ...args);
 
-/** Like cli(), for a command that may fail: its exit code, stdout and stderr. */
-function run(...args: string[]): { status: number | null; stdout: string; stderr: string } {
-  const r = spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), ...args], { cwd: project, env: { ...process.env }, encoding: "utf-8" });
-  return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+/** Like run(), for a command that must succeed: only its stdout. */
+function cli(...args: string[]): string {
+  const { code, out, err } = run(...args);
+  if (code !== 0) throw new Error(err || out);
+  return out;
 }
 
 beforeEach(() => {
@@ -153,7 +148,7 @@ describe("--json", () => {
   });
 
   test("stdout is only JSON, even when a command warns", () => {
-    const { status, stdout } = run("add", "nope", "--json");
+    const { code: status, out: stdout } = run("add", "nope", "--json");
     expect(JSON.parse(stdout)).toEqual([{ name: "nope", action: "skipped", reason: expect.any(String) }]);
     expect(status).toBe(1);
     expect(JSON.parse(cli("doctor", "--json")).map((i: { id: string }) => i.id)).toContain("agent-skill");
@@ -170,27 +165,27 @@ describe("exit codes: a command that did nothing fails", () => {
 
   test("add, remove, update and sync exit 1 when a skill is skipped, and say which", () => {
     const partial = run("add", "stripe", "nope");
-    expect(partial.status).toBe(1);
-    expect(partial.stdout).toContain("+ stripe");
-    expect(partial.stderr).toContain("nope: not in the library");
+    expect(partial.code).toBe(1);
+    expect(partial.out).toContain("+ stripe");
+    expect(partial.err).toContain("nope: not in the library");
 
     writeFileSync(join(project, ".claude", "skills", "stripe", "SKILL.md"), "---\ndescription: d\n---\nmy edit\n");
-    expect(run("remove", "stripe").status).toBe(1);
+    expect(run("remove", "stripe").code).toBe(1);
     // Already on the newest version: nothing to update, so no "has local edits" either.
     const latest = run("update", "stripe");
-    expect([latest.status, latest.stderr]).toEqual([0, ""]);
+    expect([latest.code, latest.err]).toEqual([0, ""]);
     skill(join(tmp, "src", "stripe"), "Stripe payments, v2");
     importSkill(join(tmp, "src", "stripe"), { force: true });
-    expect(run("update", "stripe").status).toBe(1);
-    expect(run("update", "nope").stderr).toContain("nope: not managed");
-    expect(run("sync").status).toBe(1);
+    expect(run("update", "stripe").code).toBe(1);
+    expect(run("update", "nope").err).toContain("nope: not managed");
+    expect(run("sync").code).toBe(1);
 
     // Forced, the edits are backed up and `restore` brings them back.
     const forced = run("sync", "--force");
-    expect(forced.status).toBe(0);
-    expect(forced.stdout).toContain("stripe v1 reset");
-    expect(forced.stdout).toContain("skilllib restore stripe");
-    expect(run("restore", "stripe").status).toBe(0);
+    expect(forced.code).toBe(0);
+    expect(forced.out).toContain("stripe v1 reset");
+    expect(forced.out).toContain("skilllib restore stripe");
+    expect(run("restore", "stripe").code).toBe(0);
     expect(readFileSync(join(project, ".claude", "skills", "stripe", "SKILL.md"), "utf-8")).toContain("my edit");
 
     // A teammate's clone: the library here doesn't have the pinned skill, so sync can't help.
@@ -198,9 +193,9 @@ describe("exit codes: a command that did nothing fails", () => {
     rmSync(join(tmp, "home", "library", "stripe"), { recursive: true });
     rmSync(join(tmp, "home", "store", "stripe"), { recursive: true });
     const sync = run("sync");
-    expect(sync.status).toBe(1);
-    expect(sync.stderr).toContain("not in your library");
-    const status = run("status").stdout;
+    expect(sync.code).toBe(1);
+    expect(sync.err).toContain("not in your library");
+    const status = run("status").out;
     expect(status).not.toContain("`skilllib sync` to restore");
     expect(status).toContain("stripe isn't in your library");
   });
@@ -213,11 +208,11 @@ describe("exit codes: a command that did nothing fails", () => {
     skill(join(project, ".agents", "skills", "team"));
     execFileSync("git", ["add", "."], { cwd: project });
     const r = run("link");
-    expect(r.status).toBe(1);
-    expect(r.stdout).not.toContain("already usable");
-    expect(r.stderr).toContain("--allow-tracked");
-    expect(run("link", "--allow-tracked").status).toBe(0);
-    expect(run("link").stdout).toContain("already usable");
+    expect(r.code).toBe(1);
+    expect(r.out).not.toContain("already usable");
+    expect(r.err).toContain("--allow-tracked");
+    expect(run("link", "--allow-tracked").code).toBe(0);
+    expect(run("link").out).toContain("already usable");
   });
 
   test("tidy <name> --keep <folder> rejects an unknown name or folder, listing the copies", () => {
@@ -225,16 +220,16 @@ describe("exit codes: a command that did nothing fails", () => {
     skill(join(project, ".claude", "skills", "differs"), "one");
     skill(join(project, ".agents", "skills", "differs"), "two");
     const folder = run("tidy", "differs", "--keep", ".nope/skills");
-    expect(folder.status).toBe(1);
-    expect(folder.stderr).toContain("pick one of: .claude/skills, .agents/skills");
-    expect(folder.stdout).not.toContain("nothing to tidy");
+    expect(folder.code).toBe(1);
+    expect(folder.err).toContain("pick one of: .claude/skills, .agents/skills");
+    expect(folder.out).not.toContain("nothing to tidy");
     const name = run("tidy", "diffffers", "--keep", ".agents/skills");
-    expect(name.status).toBe(1);
-    expect(name.stderr).toContain("diffffers: no skill by that name");
-    expect(run("tidy", "--keep", ".agents/skills").status).toBe(1);
+    expect(name.code).toBe(1);
+    expect(name.err).toContain("diffffers: no skill by that name");
+    expect(run("tidy", "--keep", ".agents/skills").code).toBe(1);
 
     const kept = run("tidy", "differs", "--keep", ".agents/skills");
-    expect(kept.status).toBe(0);
+    expect(kept.code).toBe(0);
     expect(lstatSync(join(project, ".claude", "skills", "differs")).isSymbolicLink()).toBe(true);
   });
 });

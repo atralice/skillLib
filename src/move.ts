@@ -1,3 +1,4 @@
+import type { Finding } from "./audit.js";
 import { basename } from "node:path";
 import { addRefusal, addSkill, blindSaid, blindWithoutGlobal, copiesDiffer, deleteGlobal, entryExists, importSkill, strandedLinks, inTheWaySaid, trackBlocker, unloadGlobal, withoutForceHint, type Change } from "./library.js";
 import { realPath } from "./paths.js";
@@ -8,8 +9,8 @@ import { recordOrigin, type SourcedSkill } from "./sources.js";
 
 type GlobalSkill = Pick<SourcedSkill, "name" | "path" | "links" | "harnesses">;
 
-/** What moving one global skill into repos did. `changes` is empty when it never got that far; `left`: links (a repo's or its packages') now pointing at nothing, though a copy in the repo serves them (see strandedLinks). */
-export type GlobalMove = { name: string; moved: boolean; reason?: string; changes: [root: string, change: Change][]; left?: string[] };
+/** What moving one global skill into repos did. `changes` is empty when it never got that far; `left`: links (a repo's or its packages') now pointing at nothing, though a copy in the repo serves them (see strandedLinks). `findings`: signs of malware in the skill, when it went into your library. */
+export type GlobalMove = { name: string; moved: boolean; reason?: string; changes: [root: string, change: Change][]; left?: string[]; findings?: Finding[] };
 
 /**
  * Moves global skills into the repos that need them: each goes into your library (unless it's already
@@ -48,7 +49,8 @@ export function moveGlobalSkills(
     const cant = roots.flatMap((root) => ((b) => (b ? [`${label(root)} (${withoutForceHint(b)})`] : []))(trackBlocker(root, name) ?? addRefusal(root, name, hash)));
     if (cant.length) return { name, moved: false, reason: `nothing moved: it can't be added to ${cant.join(", ")}`, changes: [] };
     // Your library already has a different skill by that name: moving this one would swap in the other.
-    const imported = importSkill(copies[0]!.path).status;
+    const { status: imported, findings } = importSkill(copies[0]!.path);
+    const risk = findings && imported === "added" ? { findings } : {};
     if (imported === "exists")
       return { name, moved: false, reason: `your library has a different ${name}; nothing moved (update your library from this copy first)`, changes: [] };
     if (group) recordOrigin(name, `group: ${group}`);
@@ -58,7 +60,7 @@ export function moveGlobalSkills(
     const why = (reason = "") => (withoutForceHint(reason) === reason ? reason : `${withoutForceHint(reason)}: move or remove it there first`);
     // The library copy stays (it's only a copy), but say so: the move didn't otherwise happen.
     const kept = imported === "added" ? `; it's in Your skills now` : "";
-    if (skipped.length) return { name, moved: false, reason: `not added to ${skipped.map(([r, c]) => `${label(r)} (${why(c.reason)})`).join(", ")}, so it still loads globally${kept}`, changes };
+    if (skipped.length) return { name, moved: false, reason: `not added to ${skipped.map(([r, c]) => `${label(r)} (${why(c.reason)})`).join(", ")}, so it still loads globally${kept}`, changes, ...risk };
     // A link kept out (git tracks the folder, or something is in the way), so an agent you use couldn't see it
     // there: keep the global copy until that's sorted. The same check as for the other repos, said per repo.
     const blindIn = changes.flatMap(([root, c]) => ((b) => (b.length ? [{ root, c, b }] : []))(blindWithoutGlobal(name, copies, [root])));
@@ -76,12 +78,12 @@ export function moveGlobalSkills(
               : blindSaid(name, b, label);
         return `${who} ${b.every((x) => realPath(x.root) === realPath(root)) ? `in ${label(root)} ` : `(${label(root)}) `}couldn't see it (${next})`;
       });
-      return { name, moved: false, reason: `added, but ${per.join("; ")}, so it still loads globally`, changes };
+      return { name, moved: false, reason: `added, but ${per.join("; ")}, so it still loads globally`, changes, ...risk };
     }
     // Found before the copies go: a broken link isn't found as a skill afterwards.
     const left = strandedLinks(name, copies, [...roots, ...knownProjects()], label);
     const failed = copies.map((m) => unloadGlobal(m.path, m.links)).find((r) => !r.ok);
-    return failed && !failed.ok ? { name, moved: false, reason: failed.reason, changes } : { name, moved: true, changes, ...(left.length ? { left } : {}) };
+    return failed && !failed.ok ? { name, moved: false, reason: failed.reason, changes, ...risk } : { name, moved: true, changes, ...risk, ...(left.length ? { left } : {}) };
   });
 }
 

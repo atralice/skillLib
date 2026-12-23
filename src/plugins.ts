@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { riskNote } from "./audit.js";
 import { importSkill, type Backup } from "./library.js";
 import { claudeDir, readJson, readState, skilllibHome, userHome, writeState } from "./paths.js";
 import { localStamp } from "./output.js";
@@ -411,8 +412,8 @@ export function removePlugin(plugin: ClaudePlugin, how: "delete" | "off"): { ok:
   if (uninstall && !claudeBinary()) return { ok: false, message: `${plugin.id}: nothing changed; Claude Code's CLI didn't run (tried \`claude\` on your PATH and ~/.local/bin/claude)` };
   // Your own copy wins: the plugin's version of a skill you have never goes into your library.
   const yours = new Set(machineSkills().filter((m) => m.movable).map((m) => m.name));
-  const imported = plugin.skills.filter((dir) => !yours.has(basename(dir)) && latestVersion(basename(dir)) === null).map((dir) => importSkill(dir).name);
-  const saved = imported.length ? `; ${imported.join(", ")} copied into Your skills` : "";
+  const imported = plugin.skills.filter((dir) => !yours.has(basename(dir)) && latestVersion(basename(dir)) === null).map((dir) => importSkill(dir));
+  const saved = imported.length ? `; ${imported.map((r) => r.name).join(", ")} copied into Your skills${imported.map(riskNote).join("")}` : "";
   const r = uninstall ? uninstallPlugin(plugin) : setPluginOn(plugin, false);
   if (!r.ok) return { ok: false, message: `${r.message}${saved}` };
   // One install goes; another (in a project) stays, and the message says so.

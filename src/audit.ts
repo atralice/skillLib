@@ -332,3 +332,10 @@ export function findingSaid(f: Finding): string {
 
 /** Every finding of a skill, for one message. */
 export const riskSaid = (findings: Finding[]) => `looks risky: ${findings.map(findingSaid).join("; ")}`;
+
+/** The end of a message about a skill that went into your library: "" when it's clean, else its first finding. */
+export function riskNote({ name, status, findings = [] }: { name: string; status?: string; findings?: Finding[] }): string {
+  // Already there: nothing came in.
+  if (!findings.length || status === "unchanged" || status === "exists") return "";
+  return `; ${name} ${riskSaid(findings.slice(0, 1))}${findings.length > 1 ? ` (and ${plural(findings.length - 1, "more finding")})` : ""}. Look at it before you use it`;
+}

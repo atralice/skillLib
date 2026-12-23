@@ -532,11 +532,11 @@ export function importSkills(args: Args) {
       process.exitCode = 1;
       continue;
     }
-    // Before the copy, which leaves node_modules out. Said, not refused: the folder is already on this machine.
-    const findings = auditSkill(dir);
-    if (findings.length) warn(`${printable(basename(dir))} ${riskSaid(findings)}`);
-    const { name, status: result } = importSkill(dir, { force: args.force });
-    results.push({ path: dir, name, status: result, ...(findings.length ? { findings } : {}) });
+    const imported = importSkill(dir, { force: args.force });
+    const { name, status: result, findings } = imported;
+    results.push({ path: dir, ...imported });
+    // Said, not refused: the folder is already on this machine.
+    if (findings) warn(`${printable(name)} ${riskSaid(findings)}`);
     if (result === "exists") {
       warn(`${name}: the library already has a different version (use --force to replace it)`);
       process.exitCode = 1;
@@ -1220,11 +1220,12 @@ function moveGlobal(args: Args, names: string[], yours: ReturnType<typeof machin
   if (args.json) {
     return json(
       "global move",
-      moves.map(({ name, moved, reason, changes, left }): GlobalMoveJson[number] => ({
+      moves.map(({ name, moved, reason, changes, left, findings }): GlobalMoveJson[number] => ({
         skill: name,
         moved,
         ...(reason ? { reason } : {}),
         ...(left ? { left } : {}),
+        ...(findings ? { findings } : {}),
         projects: changes.map(([root, c]) => ({ project: basename(root), path: root, change: withDirs(root, [c])[0]! })),
       })),
     );
@@ -1233,6 +1234,7 @@ function moveGlobal(args: Args, names: string[], yours: ReturnType<typeof machin
     if (m.moved) success(`${m.name} now loads only in ${m.changes.map(([r]) => basename(r)).join(", ")} (the global copy is in skilllib restore)`);
     else error(`${m.name}: ${m.reason}`);
     for (const [root, c] of m.changes) warnHeldLinks(root, c, `in ${basename(root)}`);
+    if (m.findings) warn(`${printable(m.name)} ${riskSaid(m.findings)}`);
     if (m.left) warn(`${m.name}: ${m.left.join(", ")} now point${m.left.length === 1 ? "s" : ""} at nothing (the repo's own copy serves that package): remove ${m.left.length === 1 ? "it" : "them"}`);
   }
   // Only repos that pin in skilllib.json have something to commit: personal pins stay out of git.

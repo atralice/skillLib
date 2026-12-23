@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cli, cliWith } from "./cli.testing.js";
 import { setHarnesses } from "./config.js";
 import { importSkill } from "./library.js";
 
@@ -11,17 +11,6 @@ let repo: string;
 const realHome = process.env.HOME;
 // Node reads the home folder from USERPROFILE on Windows, HOME elsewhere.
 const realProfile = process.env.USERPROFILE;
-
-/** Runs the CLI from source in `cwd` (not a terminal, so bare `skilllib` is the piped overview). */
-function cli(cwd: string, ...args: string[]) {
-  const r = spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), ...args], { cwd, env: { ...process.env }, encoding: "utf-8" });
-  return { code: r.status, out: r.stdout, err: r.stderr };
-}
-
-function cliWith(env: Record<string, string>, cwd: string, ...args: string[]) {
-  const r = spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), ...args], { cwd, env: { ...process.env, ...env }, encoding: "utf-8" });
-  return { code: r.status, out: r.stdout, err: r.stderr };
-}
 
 beforeEach(() => {
   tmp = realpathSync(mkdtempSync(join(tmpdir(), "skilllib-contract-")));

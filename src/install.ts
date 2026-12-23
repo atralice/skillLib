@@ -308,9 +308,9 @@ export function installFound(
     if (findings.length && !allowRisky) {
       return { name: basename(dir), source, status: "skipped", reason: `not installed, it ${riskSaid(findings)} (pass --allow-risky if you trust it)`, findings };
     }
-    const imported = importSkill(dir, { force });
+    const imported = importSkill(dir, { force, findings });
     if (imported.status !== "exists") recordOrigin(imported.name, label);
-    const row: InstalledSkill = { name: imported.name, source, status: imported.status, ...(findings.length ? { findings } : {}) };
+    const row: InstalledSkill = { ...imported, source };
     if (imported.status === "exists") {
       row.reason = "the library already has a different version (pass --force)";
       return row;

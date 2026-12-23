@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { cli } from "./cli.testing.js";
 import { setHarnesses } from "./config.js";
 import { dropOutsideLinks, installGlobal, nameRootSkill, parseInstallSpec, findSkillDirs, skillNamed } from "./install.js";
 import { importSkill, librarySkillDir, listBackups, projectStatus, restoreBackup } from "./library.js";
@@ -63,11 +64,8 @@ describe("install", () => {
 
   test("installs a local skill into this project", () => {
     skill(join(tmp, "src", "alpha"), "alpha");
-    const out = execFileSync(process.execPath, [join(import.meta.dir, "index.ts"), "install", join(tmp, "src", "alpha"), "--json"], {
-      cwd: project,
-      env: process.env,
-      encoding: "utf-8",
-    });
+    const { code, out } = cli(project, "install", join(tmp, "src", "alpha"), "--json");
+    expect(code).toBe(0);
     const [row] = JSON.parse(out);
     expect(row).toMatchObject({ name: "alpha", status: "added", project: { action: "installed" } });
     expect(existsSync(join(project, ".claude", "skills", "alpha", "SKILL.md"))).toBe(true);
@@ -160,13 +158,13 @@ describe("install", () => {
   test("install --json exits 1 when the library already has a different version of the skill", () => {
     const src = join(tmp, "src", "alpha");
     skill(src, "alpha");
-    const run = () => spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), "install", src, "--json"], { cwd: project, env: process.env, encoding: "utf-8" });
-    expect(run().status).toBe(0);
+    const run = () => cli(project, "install", src, "--json");
+    expect(run().code).toBe(0);
     writeFileSync(join(src, "SKILL.md"), "---\nname: alpha\ndescription: d\n---\nanother body\n");
     const second = run();
-    expect(second.status).toBe(1);
-    expect(second.stdout.trim().split("\n")).toHaveLength(1);
-    expect(JSON.parse(second.stdout)[0]).toMatchObject({ name: "alpha", status: "exists" });
+    expect(second.code).toBe(1);
+    expect(second.out.trim().split("\n")).toHaveLength(1);
+    expect(JSON.parse(second.out)[0]).toMatchObject({ name: "alpha", status: "exists" });
   });
 
   test("in a real git repo the pin is personal: the row says so, and nothing says to commit skilllib.json", () => {
@@ -175,12 +173,12 @@ describe("install", () => {
     execFileSync("git", ["init", "-q", repo]);
     const src = join(tmp, "src", "alpha");
     skill(src, "alpha");
-    const json = spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), "install", src, "--json"], { cwd: repo, env: process.env, encoding: "utf-8" });
-    expect(json.status).toBe(0);
+    const json = cli(repo, "install", src, "--json");
+    expect(json.code).toBe(0);
     expect(existsSync(join(repo, "skilllib.json"))).toBe(false);
-    expect(JSON.parse(json.stdout)[0].project).toMatchObject({ action: "installed", personal: true, dirs: [".claude/skills"] });
-    const text = spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), "install", src], { cwd: repo, env: process.env, encoding: "utf-8" });
-    expect(text.stdout + text.stderr).not.toContain("Commit skilllib.json");
+    expect(JSON.parse(json.out)[0].project).toMatchObject({ action: "installed", personal: true, dirs: [".claude/skills"] });
+    const text = cli(repo, "install", src);
+    expect(text.out + text.err).not.toContain("Commit skilllib.json");
   });
 
   test("a downloaded repo that is one skill takes the name in its SKILL.md, or the repo's name when it has none", () => {
