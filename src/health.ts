@@ -5,7 +5,7 @@ import { gitInfo, isShared, relativeTo } from "./git.js";
 import { harness, HARNESSES, projectDirsInUse, type HarnessId } from "./harnesses.js";
 import { addSkill, blindSaid, blindWithoutGlobal, blockerSaid, copiesDiffer, packageDirs, packageSkillFolders, strandedLinks, nestedEntries, type NestedEntry, linksOut, trackBlocker, deleteLibrarySkill, inTheWaySaid, notWritable, syncBlocker, discardEdits, importSkill, isLink, librarySkillDir, linkAll, linkEverywhere, linkGlobal, nestedSkills, projectStatus, removeSkill, stash, syncProject, unloadGlobal, updateProject, visibilityOf, type Change, type ProjectSkill } from "./library.js";
 import { riskNote } from "./audit.js";
-import { plural, tildify } from "./output.js";
+import { plural, strandedSaid, tildify } from "./output.js";
 import { grokDir, GROK_SKILLS_DIR, libraryDir, MANIFEST_FILE, realNative, realPath as realPathOf } from "./paths.js";
 import { isDir, skillDirsIn, treeHash } from "./skills.js";
 import { dropPersonalPin, knownProjects, personalPins, personalPinsFile, pinsIn, readableRoots, readManifest } from "./project.js";
@@ -711,7 +711,7 @@ export function findIssues(
                     const r = unloadGlobal(m.path, m.links);
                     if (!r.ok) throw new Error(`${name}: ${r.reason}${risk}`);
                   }
-                  return `${name} no longer loads globally${left.length ? `; ${left.join(", ")} now point${left.length === 1 ? "s" : ""} at nothing: remove ${left.length === 1 ? "it" : "them"}` : ""}${risk}`;
+                  return `${name} no longer loads globally${left.length ? `; ${strandedSaid(left)}` : ""}${risk}`;
                 },
               },
             ]

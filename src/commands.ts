@@ -32,7 +32,7 @@ import { auditAll, findingSaid, riskSaid, skillsUnder, type AuditTarget } from "
 import { latestVersion } from "./versions.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { gitInfo, isShared, relativeTo } from "./git.js";
-import { dim, error, green, info, json, plural, printable, red, success, table, tildify, truncate, warn, yellow } from "./output.js";
+import { dim, error, green, info, json, plural, printable, red, strandedSaid, success, table, tildify, truncate, warn, yellow } from "./output.js";
 import { libraryFor, statusIssues, usableHere } from "./here.js";
 import { agentSkillDirs, agentSkillState, installAgentSkill, isShippedSkill, removeAgentSkill } from "./agentSkill.js";
 import { scanUsage, summarize, usesByProject, USAGE_DAYS, type UsageSummary } from "./usage.js";
@@ -1162,7 +1162,7 @@ function removeGlobal(args: Args, names: string[], yours: ReturnType<typeof mach
   for (const r of results) {
     if (r.removed) success(`${r.name} no longer loads globally (skilllib restore ${r.name} puts it back)`);
     else error(`${r.name}: ${r.reason}`);
-    if (r.left) warn(`${r.name}: ${r.left.join(", ")} now point${r.left.length === 1 ? "s" : ""} at nothing (the repo's own copy serves that package): remove ${r.left.length === 1 ? "it" : "them"}`);
+    if (r.left) warn(`${r.name}: ${strandedSaid(r.left, " (the repo's own copy serves that package)")}`);
   }
 }
 
@@ -1212,7 +1212,7 @@ function moveGlobal(args: Args, names: string[], yours: ReturnType<typeof machin
     else error(`${m.name}: ${m.reason}`);
     for (const [root, c] of m.changes) warnHeldLinks(root, c, `in ${basename(root)}`);
     if (m.findings) warn(`${printable(m.name)} ${riskSaid(m.findings)}`);
-    if (m.left) warn(`${m.name}: ${m.left.join(", ")} now point${m.left.length === 1 ? "s" : ""} at nothing (the repo's own copy serves that package): remove ${m.left.length === 1 ? "it" : "them"}`);
+    if (m.left) warn(`${m.name}: ${strandedSaid(m.left, " (the repo's own copy serves that package)")}`);
   }
   // Only repos that pin in skilllib.json have something to commit: personal pins stay out of git.
   // Only repos where a moved skill is pinned in skilllib.json: a personal pin stays out of git.

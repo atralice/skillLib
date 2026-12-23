@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { skilllibHome } from "./paths.js";
-import { tildify } from "./output.js";
+import { plural, tildify } from "./output.js";
 
 /** Everything an agent needs to judge one skill. */
 export type ReviewSkill = {
@@ -63,7 +63,7 @@ export function buildReviewPrompt(skills: ReviewSkill[], ctx: ReviewContext): st
         ? "unknown (usage not loaded)"
         : s.usesTotal === 0
           ? `not used in the last ${ctx.usageDays} days`
-          : `${s.usesTotal} use${s.usesTotal === 1 ? "" : "s"} in the last ${ctx.usageDays} days${s.usesByProject.length ? ` (${s.usesByProject.map(([p, n]) => `${p}: ${n}`).join(", ")})` : ""}`;
+          : `${plural(s.usesTotal, "use")} in the last ${ctx.usageDays} days${s.usesByProject.length ? ` (${s.usesByProject.map(([p, n]) => `${p}: ${n}`).join(", ")})` : ""}`;
     return [
       `### ${many ? `${i + 1}. ` : ""}${s.name}`,
       `- Description: ${s.description || "(none)"}`,
@@ -77,7 +77,7 @@ export function buildReviewPrompt(skills: ReviewSkill[], ctx: ReviewContext): st
       `- Installed in projects: ${s.installedIn.length ? s.installedIn.join(", ") : "none"}`,
       `- Other copies agents can see: ${s.otherCopies.length ? s.otherCopies.join("; ") : "none"}`,
       `- In Your skills (skilllib library): ${s.inYourSkills ?? "no"}`,
-      `- Size: ${ex.files} file${ex.files === 1 ? "" : "s"}, SKILL.md ${ex.size} chars`,
+      `- Size: ${plural(ex.files, "file")}, SKILL.md ${ex.size} chars`,
       "",
       "SKILL.md body (excerpt):",
       "```markdown",

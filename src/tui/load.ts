@@ -67,7 +67,7 @@ import { libraryOrigins, machineSkills, recordOrigin, skillsLoadedIn, type Sourc
 import { scanUsage, skillOf } from "../usage.js";
 import { forgetLatest, latestVersion, versionForHash, versionHistory } from "../versions.js";
 import { failed, followUp, said as resultSaid, type Fix, type LocalSkill, type MachineSkill, type Ops, type Plugin, type Project, type Result, type World } from "./world.js";
-import { localStamp, tildify } from "../output.js";
+import { localStamp, strandedSaid, tildify } from "../output.js";
 
 /** Folder names, with as many parent folders as it takes to tell repos apart (ops find repos by name). */
 export function uniqueNames(roots: string[]): Map<string, string> {
@@ -458,7 +458,7 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
       // Another global copy by that name still loads: said, so nobody thinks it's gone everywhere.
       const still = stays.map((o) => tildify(o.path));
       return `Deleted ${tildify(m.path)} (in Settings › Backups)${still.length ? `; ${m.name} still loads globally from ${still.join(", ")}` : ""}${
-        left.length ? `; ${left.join(", ")} now point${left.length === 1 ? "s" : ""} at nothing: remove ${left.length === 1 ? "it" : "them"}` : ""
+        left.length ? `; ${strandedSaid(left)}` : ""
       }`;
     },
     keepGlobal: (name, keep) => (setKeepGlobal([name], keep), keep ? `${name} marked as global on purpose` : `${name} is no longer marked as global on purpose`),
@@ -483,7 +483,7 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
         return {
           moved,
           text:
-            [summary, ...(left.length ? [`${left.join(", ")} now point${left.length === 1 ? "s" : ""} at nothing: remove ${left.length === 1 ? "it" : "them"}`] : []), ...results.filter((mv) => !mv.moved).map((mv) => `${mv.name}: ${mv.reason}`)]
+            [summary, ...(left.length ? [strandedSaid(left)] : []), ...results.filter((mv) => !mv.moved).map((mv) => `${mv.name}: ${mv.reason}`)]
               .filter(Boolean)
               .join("; ").concat(...results.map(riskNote)) || "Nothing moved",
         };

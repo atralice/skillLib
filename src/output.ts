@@ -117,6 +117,9 @@ export function printable(s: string): string {
 /** "1 skill", "2 skills" */
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+/** Links that a move or a removal left behind: "a, b now point at nothing: remove them". */
+export const strandedSaid = (links: string[], why = "") => `${links.join(", ")} now point${links.length === 1 ? "s" : ""} at nothing${why}: remove ${links.length === 1 ? "it" : "them"}`;
+
 export function truncate(s: string, max: number): string {
   const line = s.replace(/\s+/g, " ");
   return line.length > max ? line.slice(0, max - 1) + "…" : line;
