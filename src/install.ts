@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { auditSkill, findingSaid, type Finding } from "./audit.js";
+import { auditSkill, riskSaid, type Finding } from "./audit.js";
 import { enabledHarnesses, setKeepGlobal } from "./config.js";
 import { globalInstallDirs } from "./harnesses.js";
 import { addSkill, entryExists, importSkill, isLink, linkDir, stash, type Change } from "./library.js";
@@ -306,7 +306,7 @@ export function installFound(
     // The download, not the copy: copySkill leaves node_modules out, and that folder is a sign.
     const findings = auditSkill(dir);
     if (findings.length && !allowRisky) {
-      return { name: basename(dir), source, status: "skipped", reason: `not installed, it looks risky: ${findings.map(findingSaid).join("; ")} (pass --allow-risky if you trust it)`, findings };
+      return { name: basename(dir), source, status: "skipped", reason: `not installed, it ${riskSaid(findings)} (pass --allow-risky if you trust it)`, findings };
     }
     const imported = importSkill(dir, { force });
     if (imported.status !== "exists") recordOrigin(imported.name, label);

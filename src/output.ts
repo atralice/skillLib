@@ -92,11 +92,13 @@ export const yellow = color(33);
 export const red = color(31);
 export const dim = color(2);
 
-const out = (msg: string) => (jsonMode ? console.error(msg) : console.log(msg));
+/** A message can hold names from a download: only line breaks and skilllib's own colors reach the terminal as codes. */
+const safe = (msg: string) => msg.replace(/\r\n|\x1b\[(?:0|2|3[1-3])m|[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, (m) => (m.length > 1 ? m : "\uFFFD"));
+const out = (msg: string) => (jsonMode ? console.error(safe(msg)) : console.log(safe(msg)));
 export const info = (msg: string) => out(msg);
 export const success = (msg: string) => out(`${green("✓")} ${msg}`);
 export const warn = (msg: string) => out(`${yellow("!")} ${msg}`);
-export const error = (msg: string) => console.error(`${red("✗")} ${msg}`);
+export const error = (msg: string) => console.error(safe(`${red("✗")} ${msg}`));
 
 /** Home-relative path for display, with "/" so it reads the same on every OS (`~/.claude/skills`, also on Windows). */
 export function tildify(path: string): string {
@@ -107,10 +109,13 @@ export function tildify(path: string): string {
   return path.replace(/\\/g, "/");
 }
 
-/** Text from a skill, safe to print: terminal control codes and invisible direction marks become "\uFFFD". */
+/** Text from a skill as one line, safe to print and in JSON: line breaks, terminal control codes and invisible direction marks become "\uFFFD". */
 export function printable(s: string): string {
   return s.replace(/[\x00-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, "\uFFFD");
 }
+
+/** "1 skill", "2 skills" */
+export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 export function truncate(s: string, max: number): string {
   const line = s.replace(/\s+/g, " ");

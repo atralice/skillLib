@@ -4,7 +4,7 @@ import { allowTrackedLinks, enabledHarnesses, keptGlobal } from "./config.js";
 import { gitInfo, isShared, relativeTo } from "./git.js";
 import { harness, HARNESSES, projectDirsInUse, type HarnessId } from "./harnesses.js";
 import { addSkill, blindSaid, blindWithoutGlobal, blockerSaid, copiesDiffer, packageDirs, packageSkillFolders, strandedLinks, nestedEntries, type NestedEntry, linksOut, trackBlocker, deleteLibrarySkill, inTheWaySaid, notWritable, syncBlocker, discardEdits, importSkill, isLink, librarySkillDir, linkAll, linkEverywhere, linkGlobal, nestedSkills, projectStatus, removeSkill, stash, syncProject, unloadGlobal, updateProject, visibilityOf, type Change, type ProjectSkill } from "./library.js";
-import { tildify } from "./output.js";
+import { plural, tildify } from "./output.js";
 import { grokDir, GROK_SKILLS_DIR, libraryDir, MANIFEST_FILE, realNative, realPath as realPathOf } from "./paths.js";
 import { isDir, skillDirsIn, treeHash } from "./skills.js";
 import { dropPersonalPin, knownProjects, personalPins, personalPinsFile, pinsIn, readableRoots, readManifest } from "./project.js";
@@ -97,7 +97,6 @@ function summarize(where: string, verb: string, changes: Change[]): string {
   return `${where}: ${verb} ${plural(done.length, "skill")}${skipped.length ? `; skipped ${skipped.join("; ")}` : ""}`;
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** Issue.at for skills in one repo, or in Global (`root` null). */
 const rows = (root: string | null, skills: string[]) => skills.map((skill) => ({ root, skill }));
 /**

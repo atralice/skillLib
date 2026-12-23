@@ -6,6 +6,7 @@
 import { isShared, type GitState } from "../git.js";
 import type { HarnessId } from "../harnesses.js";
 import { runFix, type Choice, type Issue as Found } from "../health.js";
+import { plural } from "../output.js";
 
 export type Source = "lib" | "repo" | "untracked" | "global" | "plugin" | "claude.ai" | "cursor" | "grok" | "system" | "skilllib";
 export type Filter = "all" | "local" | "global" | "plugins" | "vendor";
@@ -497,7 +498,7 @@ export function deleteLibraryFix(w: World, names: string[]): Fix {
   const others = [...new Set(w.projects.filter((p) => p.skills.some((s) => names.includes(s.name) && s.source !== "lib")).map((p) => p.name))];
   const what = names.length === 1 ? names[0]! : `these ${names.length} skills`;
   return {
-    label: `Delete ${names.length === 1 ? "" : `all ${names.length} `}from your library${repos.length ? ` and ${repos.length} repo${repos.length === 1 ? "" : "s"}…` : ""}`,
+    label: `Delete ${names.length === 1 ? "" : `all ${names.length} `}from your library${repos.length ? ` and ${plural(repos.length, "repo")}…` : ""}`,
     preview: [
       `Delete ${what} and ${names.length === 1 ? "its" : "their"} versions from your library.`,
       repos.length ? `Removes ${names.length === 1 ? "it" : "them"} from ${repos.length === 1 ? repos[0] : `these ${repos.length} repos: ${repos.join(", ")}`}.` : "No repo uses it.",
@@ -512,8 +513,6 @@ export function deleteLibraryFix(w: World, names: string[]): Fix {
 }
 
 // ─── Plugins ────────────────────────────────────────────
-
-const plural = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 
 /** A plugin's name without its marketplace. */
 export function pluginName(p: Plugin): string {

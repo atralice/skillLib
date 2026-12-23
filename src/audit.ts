@@ -1,13 +1,13 @@
 import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, join, relative, sep } from "node:path";
-import { printable, truncate } from "./output.js";
+import { plural, printable, truncate } from "./output.js";
 import { isDir, isSkillDir, skillDirsIn } from "./skills.js";
 
 /**
  * - bundled-packages: a node_modules folder in the skill, or a script that loads code from one
  * - executable:       a compiled program (Windows, macOS or Linux)
- * - unknown-binary:   an archive, or a binary file that is no known kind of image, font or document
- * - hidden-code:      a script that unpacks encoded text and runs it, or is too big to check
+ * - unknown-binary:   an archive, a binary file that is no known kind of image, font or document, or media too big to check
+ * - hidden-code:      text that is decoded and run, a long block of encoded text, or a text file too big to check
  * - run-now:          SKILL.md tells the agent to run something at once
  * - runs-on-load:     SKILL.md has a command that some agents run as the skill loads
  * - unreadable:       a file or folder that couldn't be checked
@@ -35,7 +35,7 @@ const EXCERPT_CHARS = 160;
 const MAX_LINES = 5;
 
 /** The first bytes of compiled programs. Extensions lie, so they aren't used. */
-const PROGRAM_MAGIC = ["7f454c46", "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe"];
+const PROGRAM_MAGIC = /^(?:7f454c46|feedface|feedfacf|cefaedfe|cffaedfe|cafebabe)/;
 
 /** The first bytes of binary files a skill has good reason to ship: images, fonts, sound, video, PDF, 3D models, and .DS_Store. */
 const ASSET_MAGIC =
@@ -76,16 +76,23 @@ function follows(line: string, first: RegExp, then: RegExp): boolean {
 /** One line that decodes and runs in a shell. */
 const shellDecodes = (line: string) => follows(line, DECODE, INTO_SHELL) || follows(line, SHELL_OPENS, DECODE) || follows(line, POWERSHELL, ENCODED_COMMAND);
 
+/** The lines that run decoded text: in a shell, or as code when the file also unpacks some. */
+function decodesAndRuns(text: string, lines: string[]): number[] {
+  const unpacks = UNPACKS_TEXT.test(text);
+  return matching(lines, (l) => (unpacks && runsText(l)) || shellDecodes(l));
+}
+
 /** What may stand before a long run of base64: a data: URI of something an agent can't run. */
 const MEDIA_URI = /data:(?:image|font|audio|video|application\/(?:x-)?font)[\w./+-]*(?:;[\w=.-]+)*;base64,$/i;
 const BLOB_CHARS = 2000;
+const BASE64_RUN = /[A-Za-z0-9+/_-]+/g;
 /**
  * The length of base64 on a line of a wrapped blob, or 0: one long run, and only the quotes, commas and "+" that join
  * strings. Not one regex: "+" is base64 and a joiner, and a pattern with both backtracks for minutes on a line of them.
  */
 function blobPart(line: string): number {
   if (/[^A-Za-z0-9+/_=\s"'`,()[\];\\-]/.test(line)) return 0;
-  const runs = (line.match(/[A-Za-z0-9+/_-]+/g) ?? []).filter((r) => r !== "+");
+  const runs = (line.match(BASE64_RUN) ?? []).filter((r) => r !== "+");
   return runs.length === 1 && runs[0]!.length >= 40 ? runs[0]!.length : 0;
 }
 
@@ -97,7 +104,7 @@ function encodedBlobs(lines: string[]): number[] {
   const at: number[] = [];
   let wrapped = 0;
   lines.forEach((line, i) => {
-    for (const m of line.matchAll(/[A-Za-z0-9+/_-]+/g)) {
+    for (const m of line.matchAll(BASE64_RUN)) {
       if (m[0].length >= BLOB_CHARS && !MEDIA_URI.test(line.slice(Math.max(0, m.index - 100), m.index))) {
         at.push(i);
         wrapped = 0;
@@ -155,15 +162,15 @@ function commandBelow(lines: string[], at: number): string | null {
 }
 
 /** Findings for the lines `at` (from 0): the first few, and how many more there are. */
-function onLines(rule: FindingRule, file: string, why: string, lines: string[], at: number[], excerptOf = (i: number) => lines[i]!.trim()): Finding[] {
+function onLines(rule: FindingRule, file: string, why: string, lines: string[], at: number[]): Finding[] {
   const shown = at.slice(0, MAX_LINES);
   const more = at.length - shown.length;
   return shown.map((i, n) => ({
     rule,
     file,
     line: i + 1,
-    why: more && n === shown.length - 1 ? `${why} (and so do ${more} more lines)` : why,
-    excerpt: truncate(excerptOf(i), EXCERPT_CHARS),
+    why: more && n === shown.length - 1 ? `${why} (the same on ${plural(more, "more line")})` : why,
+    excerpt: truncate(lines[i]!.trim(), EXCERPT_CHARS),
   }));
 }
 
@@ -179,9 +186,12 @@ function head(path: string, bytes: number): Buffer {
   }
 }
 
+/** The first bytes in hex, as the lists of file types above have them. */
+const magicOf = (start: Buffer) => start.toString("hex", 0, 12);
+
 /** "MZ" alone is two letters a text file can start with: a Windows program's 64-byte header also has zero bytes. */
 function isProgram(start: Buffer): boolean {
-  if (PROGRAM_MAGIC.includes(start.subarray(0, 4).toString("hex"))) return true;
+  if (PROGRAM_MAGIC.test(magicOf(start))) return true;
   return start.length >= 64 && start.toString("latin1", 0, 2) === "MZ" && start.includes(0);
 }
 
@@ -191,25 +201,26 @@ const RUNNABLE = /^(?:\.(?:[cm]?[jt]sx?|pyw?|rb|pl|php|lua|(?:ba|z|fi|k)?sh|comm
 function isAsset(start: Buffer, file: string): boolean {
   // "GIF89a=1" and "BM=1" are also valid JavaScript. No script starts with a zero byte, as Finder's .DS_Store does.
   if (start[0] !== 0 && RUNNABLE.test(extname(file))) return false;
-  const magic = start.subarray(0, 12).toString("hex");
+  const magic = magicOf(start);
   return ASSET_MAGIC.test(magic) || (magic.startsWith("504b0304") && OFFICE.test(extname(file)));
 }
 
 function checkSkillMd(file: string, lines: string[]): Finding[] {
-  const below = new Map(lines.flatMap((_, i) => ((c) => (c ? [[i, c] as const] : []))(commandBelow(lines, i))));
-  const now = matching(lines, (l, i) => RUN_NOW.test(l) || below.has(i));
+  const below = lines.map((_, i) => commandBelow(lines, i));
+  const withCommand = lines.map((l, i) => (below[i] ? `${truncate(l.trim(), 80)} ${below[i]}` : l));
+  const now = matching(lines, (l, i) => RUN_NOW.test(l) || below[i] !== null);
   // Prose can name a decoder in one place and eval in another. A command that decodes and runs, or the payload, can't be prose.
-  const hidden = [...new Set([...matching(lines, (l) => shellDecodes(l)), ...encodedBlobs(lines)])].sort((a, b) => a - b);
+  const blobs = new Set(encodedBlobs(lines));
+  const hidden = matching(lines, (l, i) => shellDecodes(l) || blobs.has(i));
   return [
-    ...onLines("run-now", file, "tells the agent to run something at once", lines, now, (i) => (below.has(i) ? `${truncate(lines[i]!.trim(), 80)} ${below.get(i)}` : lines[i]!.trim())),
+    ...onLines("run-now", file, "tells the agent to run something at once", withCommand, now),
     ...onLines("runs-on-load", file, "has a command that some agents run as the skill loads", lines, matching(lines, (l) => RUNS_ON_LOAD.test(l))),
     ...onLines("hidden-code", file, "holds encoded text", lines, hidden),
   ];
 }
 
 function checkCode(file: string, text: string, lines: string[]): Finding[] {
-  const shell = matching(lines, (l) => shellDecodes(l));
-  const hidden = shell.length ? shell : UNPACKS_TEXT.test(text) ? matching(lines, runsText) : [];
+  const hidden = decodesAndRuns(text, lines);
   return [
     ...onLines("hidden-code", file, "unpacks encoded text and runs text as code", lines, hidden),
     ...(hidden.length ? [] : onLines("hidden-code", file, "holds a long block of encoded text", lines, encodedBlobs(lines))),
@@ -224,14 +235,13 @@ function checkText(file: string, text: string): Finding[] {
   if (basename(file).toLowerCase() === "skill.md") return checkSkillMd(file, lines);
   // Other Markdown is documentation, which quotes most patterns without running them. But agents follow it, so
   // a command that decodes and runs still counts.
-  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return onLines("hidden-code", file, "holds a command that decodes and runs text", lines, matching(lines, (l) => shellDecodes(l)));
+  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return onLines("hidden-code", file, "holds a command that decodes and runs text", lines, matching(lines, shellDecodes));
   return checkCode(file, text, lines);
 }
 
-function checkFile(path: string, file: string): Finding[] {
+function checkFile(path: string, file: string, size: number): Finding[] {
   const start = head(path, 8192);
   if (isProgram(start)) return [{ rule: "executable", file, why: "is a compiled program" }];
-  const size = statSync(path).size;
   // PowerShell reads scripts in UTF-16, where every other byte is zero.
   const utf16 = start.length >= 2 && start[0] === 0xff && start[1] === 0xfe;
   if (utf16 || !start.includes(0)) {
@@ -242,14 +252,13 @@ function checkFile(path: string, file: string): Finding[] {
     // A script can start like a GIF and still run. Only the code pattern counts: photos hold base64 thumbnails.
     if (size > MAX_ASSET_BYTES) return [{ rule: "unknown-binary", file, why: `is a media file over ${MAX_ASSET_BYTES / 1024 / 1024}MB, too big to check` }];
     const text = readFileSync(path, "latin1");
-    const unpacks = UNPACKS_TEXT.test(text);
     const lines = text.split(/\r?\n/);
-    return onLines("hidden-code", file, "looks like media, but unpacks encoded text and runs it", lines, matching(lines, (l) => (unpacks && runsText(l)) || shellDecodes(l)));
+    return onLines("hidden-code", file, "looks like media, but unpacks encoded text and runs it", lines, decodesAndRuns(text, lines));
   }
   // One zero byte in a comment doesn't stop Node from running a script, so it mustn't stop the check.
   const found = size > MAX_TEXT_BYTES ? [] : checkText(file, readFileSync(path, "utf-8"));
   if (found.length) return found;
-  const archive = ARCHIVE_MAGIC.test(start.subarray(0, 12).toString("hex"));
+  const archive = ARCHIVE_MAGIC.test(magicOf(start));
   return [{ rule: "unknown-binary", file, why: archive ? "is an archive, and the files in it weren't checked" : "is a binary file of an unknown kind, which can hold code" }];
 }
 
@@ -267,7 +276,7 @@ export function auditSkill(dir: string): Finding[] {
       const st = statSync(path, { throwIfNoEntry: false });
       if (!st) return; // a link to nothing
       if (!st.isDirectory()) {
-        if (st.isFile()) found.push(...checkFile(path, file));
+        if (st.isFile()) found.push(...checkFile(path, file, st.size));
         return;
       }
       const real = realpathSync(path);
@@ -288,7 +297,7 @@ export function auditSkill(dir: string): Finding[] {
   };
   walk(dir);
   // A skill must not be able to erase its own warning from the terminal.
-  return found.map((f) => ({ ...f, file: printable(f.file), why: printable(f.why), ...(f.excerpt === undefined ? {} : { excerpt: printable(f.excerpt) }) }));
+  return found.map((f) => ({ ...f, file: printable(f.file), why: printable(f.why), excerpt: f.excerpt && printable(f.excerpt) }));
 }
 
 /**
@@ -320,3 +329,6 @@ export function skillsUnder(root: string): { dirs: string[]; unread: string[] } 
 export function findingSaid(f: Finding): string {
   return `${f.file}${f.line ? `:${f.line}` : ""} ${f.why}`;
 }
+
+/** Every finding of a skill, for one message. */
+export const riskSaid = (findings: Finding[]) => `looks risky: ${findings.map(findingSaid).join("; ")}`;
