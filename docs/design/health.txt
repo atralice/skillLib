@@ -9,7 +9,7 @@
 │     docs-site        ⚠   ││   ✕ old-lint: broken link in api-server/.claude/skills                                 │
 │     mobile-app       ⚠   ││   ✕ stripe-payments: also in the Claude Code plugin stripe-tools@acme, on in api-serv… │
 │     billing              ││   ✕ vercel-deploy: also in the Claude Code plugin vercel@claude-plugins-official       │
-│     blog                 ││   ✕ web-app: 1 skill in skilllib.json not installed                                    │
+│     blog                 ││   ✕ web-app: 1 skill pinned but not installed                                          │
 │     cli-tools            ││   ⚠ 1 global skill not usable by Claude Code                                           │
 │     dotfiles             │╰────────────────────────────────────────────────────────────────────────────────────────╯
 │     design-system        │╭── Copies differ ───────────────────────────────────────────────────────────────────────╮
