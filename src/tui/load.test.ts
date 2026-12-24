@@ -295,6 +295,17 @@ test("replacing a plugin whose skill your library has differently changes nothin
   expect(loadWorld().library.map((l) => l.name)).toEqual(["lint"]);
 });
 
+test("replacing a plugin with a skill that can't be copied changes nothing", () => {
+  fakePlugin();
+  const w = loadWorld();
+  const plugin = w.plugins.find((p) => p.id === "tools@mk")!;
+  const odd = join(plugin.skills.find((s) => s.name === "lint")!.path, "SKILL.md");
+  rmSync(odd);
+  mkdirSync(odd);
+  expect(said(withClaude(false, () => replacePluginFix(plugin).pickRepos!(w, [])))).toContain("tools@mk kept, nothing changed: lint can't be copied");
+  expect(loadWorld().library).toEqual([]);
+});
+
 test("replacing a plugin whose skill you have differently in your global skills changes nothing: yours wins", () => {
   fakePlugin();
   writeSkill(join(tmp, ".claude", "skills", "lint"), "mine");

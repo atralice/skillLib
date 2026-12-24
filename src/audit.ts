@@ -1,6 +1,6 @@
 import { accessSync, closeSync, constants, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, join, relative, sep } from "node:path";
-import { plural, printable, truncate } from "./output.js";
+import { messageOf, plural, printable, truncate } from "./output.js";
 import type { AuditJson } from "./json.js";
 import { realpathOrNull } from "./paths.js";
 import { isDir, isInside, isNodeModules, isSkillDir, skillDirsIn, treeHash } from "./skills.js";
@@ -49,20 +49,24 @@ const ARCHIVE_MAGIC = /^(?:504b0304|1f8b|425a68|fd377a585a00|28b52ffd|377abcaf27
 /** Office files are zip archives. A plain .zip isn't let through: Python runs one. */
 const OFFICE = /^\.(?:docx|xlsx|pptx|dotx|xltx|potx|odt|ods|odp|epub)$/i;
 
+/** Case matters here: "function (" is in every script. Not Function("return this"), a bundler's, nor "Azure Function (HTTP)". */
+const MAKES_FUNCTION = /(?:\bnew\s+Function\s*|(?<![\w$])Function)\((?!\s*["']return this["']\s*\))/;
 const RUNS_TEXT = [
-  // Case matters here: "function (" is in every script. Not page.$eval() or model.eval(), nor Function("return this"), a bundler's.
-  /\bFunction\s*\((?!\s*["']return this["']\s*\))|\brunIn(?:This|New)?Context\b|\bnew\s+(?:vm\.)?Script\s*\(|(?:(?<![.$\w])|\b(?:globalThis|window|global|self)\.)eval\s*(?:\)\s*)?(?:\?\.\s*)?\(/,
-  /\bexec\s*\(\s*(?:compile|__import__|base64|zlib|codecs|marshal|bytes)\b|\bInvoke-Expression\b|\biex\b/i,
+  // Not page.$eval() or model.eval(), a definition (def eval), or eval() with nothing in it. Perl and Ruby need no "(".
+  /\brunIn(?:This|New)?Context\b|\bnew\s+(?:vm\.)?Script\s*\(|(?:(?<![.$\w]|\bdef\s|\bfunction\s)|\b(?:globalThis|window|global|self)\.)eval\s*(?:(?:\)\s*)?(?:\?\.\s*)?\((?!\s*\))|(?<=\s)(?:decode_base64|Base64\.)\b)/,
+  // Not /x/.exec(base64), which searches it.
+  /(?:(?<![.\w]|\bdef\s)|\b(?:builtins|__builtins__)\.)exec\s*\(\s*(?:compile|__import__|base64|zlib|codecs|marshal|bytes)\b|\bInvoke-Expression\b|\biex\b/i,
 ];
-const runsText = (line: string) => RUNS_TEXT.some((r) => r.test(line));
+/** "async eval(code: string) {" defines a method. No call has a "{" after it. */
+const EVAL_METHOD = /^\s*(?:(?:export|public|private|protected|static|async|override)\s+){0,4}eval\s*\([^()]*\)\s*(?::[^{};=]{0,80})?\{/;
+const runsText = (line: string, python = false) => (RUNS_TEXT.some((r) => r.test(line)) && !EVAL_METHOD.test(line)) || (!python && MAKES_FUNCTION.test(line));
 /** In Python any exec(...) runs text, but not `def exec(`. In JavaScript most are a regex's or a child process's. */
 const PYTHON_RUNS_TEXT = /(?<![.\w]|\bdef\s)exec\s*\((?!\s*\))/;
 const isPython = (file: string, text: string) => /\.pyw?$/i.test(file) || /^#!.*python/.test(text);
 const UNPACKS_TEXT =
-  /\batob\s*\(|["'`]base64(?:url)?["'`]|b64decode\b|\bbase64_decode\b|\bdecode_base64\b|\b(?:gz)?inflate(?:Raw)?(?:Sync)?\b|\bgunzip(?:Sync)?\b|\bbrotliDecompress|\bzlib\.decompress\b|\bmarshal\.loads\b|\bFromBase64String\b/i;
+  /\batob\s*\(|["'`]base64(?:url)?["'`]|b64decode\b|\bbase64_decode\b|\bdecode_base64\b|\bBase64\.(?:strict_|urlsafe_)?decode64\b|\b(?:gz)?inflate(?:Raw)?(?:Sync)?\b|\bgunzip(?:Sync)?\b|\bbrotliDecompress|\bzlib\.decompress\b|\bmarshal\.loads\b|\bFromBase64String\b/i;
 
 const DECODE = /\bbase64\b[^|;&\n]{0,100}?\s(?:-d|-D|-di|--decode)\b/gi;
-const DECODES = new RegExp(DECODE.source, "i");
 const INTERPRETER = String.raw`(?:python[\d.]{0,6}|node|bun|deno|perl|ruby|php)`;
 /** The command ends here: the line does, or its string, or another command starts. */
 const COMMAND_ENDS = String.raw`(?=["'\`\\;&|)\]}<>#]|\s*(?:$|[;&|)#>]))`;
@@ -74,7 +78,7 @@ const WRAPPERS = String.raw`(?:(?:\/[\w./-]{1,60}\/)?(?:sudo|env|exec|command|no
  */
 const INTO_SHELL = new RegExp(
   String.raw`(?<!\|)\|&?\s*${WRAPPERS}(?:\/[\w./-]{1,60}\/)?` +
-    String.raw`(?:(?:ba|z|da|k)?sh\b|${INTERPRETER}(?:(?:\s+(?:run\b|-(?!m|\w{0,6}e["'])[\w=.:@-]*))*(?:${COMMAND_ENDS}|(?<=\s-)\s|\s+\/dev\/(?:stdin|fd\/0)\b)|\s[^|]{0,200}?(?<!-)\b(?:exec|eval)\b))`,
+    String.raw`(?:(?:ba|z|da|k)?sh\b|${INTERPRETER}(?:(?:\s+(?:run\b|-(?!m|\w{0,6}e["'])[\w=.:@-]*))*(?:${COMMAND_ENDS}|(?<=\s-)\s|\s+\/dev\/(?:stdin|fd\/0)\b)|\s[^|;&"']{0,100}?(?:["'][^|"']{0,200}?)?(?<!-)\b(?:exec|eval)\b))`,
   "gi",
 );
 const OPENS = String.raw`(?:\$\(|<\(|\`)`;
@@ -105,23 +109,70 @@ function follows(line: string, first: RegExp, then: RegExp): boolean {
   return false;
 }
 
-/** Whether a decoder is inside the $(...), <(...) or backticks that a shell runs, and not after them. */
+/** Where a shell's own command starts: eval "...", bash -c "...", eval $(...). Any command in it runs, not only the first. */
+const SHELL_TEXT = /\beval\s+(?:\\?["']|(?=\$\())|(?<![.\w-])(?:ba|z|da|k)?sh\b(?:\s+--?\w[\w-]*(?:\s+pipefail)?){0,4}?\s+-\w*c\s+\\?["']/gi;
+
+/**
+ * Whether a decoder is inside a $(...), <(...) or backticks that a shell runs, however long the text in it is.
+ * One pass over the line, which keeps what is open: a search from each opening to its end is slow on a crafted line.
+ */
 function opensDecoder(line: string): boolean {
-  for (const m of line.matchAll(SHELL_OPENS)) {
-    const at = m.index + m[0].length;
-    const rest = line.slice(at, at + 300);
-    let end = line[at - 1] === "`" ? rest.indexOf("`") : -1;
-    if (line[at - 1] === "(") {
-      let depth = 1;
-      end = [...rest].findIndex((c) => (depth += c === "(" ? 1 : c === ")" ? -1 : 0) === 0);
+  const decoders = [...line.matchAll(DECODE)].map((m) => ({ from: m.index, to: m.index + m[0].length }));
+  if (!decoders.length) return false;
+  /** The openings that run whatever comes before them, by the place of their last character. */
+  const runs = new Set([...line.matchAll(SHELL_OPENS)].map((m) => m.index + m[0].length - 1));
+  const texts = new Map([...line.matchAll(SHELL_TEXT)].map((m) => [m.index + m[0].length, m[0]]));
+  const open: { tick: boolean; runs: boolean }[] = [];
+  let ticks = 0;
+  let running: object | null = null; // the outermost one that runs
+  let text: { quote: string; depth: number; any: boolean } | null = null;
+  let last = ""; // the last character that isn't a space
+  let d = 0;
+  let within: object | null = null; // what ran where the decoder starts: it must still be open where it ends
+  const push = (tick: boolean, isRun: boolean) => {
+    const one = { tick, runs: isRun };
+    open.push(one);
+    if (tick) ticks++;
+    if (isRun) running ??= one;
+  };
+  const pop = () => {
+    const one = open.pop();
+    if (one?.tick) ticks--;
+    if (one && one === running) running = null;
+    if (text && open.length < text.depth) text = null;
+  };
+  for (let i = 0; i <= line.length; i++) {
+    const started = texts.get(i);
+    if (started && !running) text = { quote: started.match(/\\?["']$/)?.[0] ?? "", depth: open.length, any: started.startsWith("eval") };
+    if (d < decoders.length && i === decoders[d]!.to) {
+      if (within && within === running) return true;
+      d++;
     }
-    if (DECODES.test(end < 0 ? rest : rest.slice(0, end))) return true;
+    if (d < decoders.length && i === decoders[d]!.from) within = running;
+    const c = line[i];
+    if (c === undefined || c === " " || c === "\t") continue;
+    const own = text?.depth === open.length ? text : null;
+    if (c === "(" || (c === "`" && !ticks)) {
+      // As an argument or a value (`X=$(...)`) the shell doesn't run it. After eval it does.
+      const opens = c === "`" || last === "$" || last === "<";
+      const before = c === "`" ? last : line.slice(Math.max(0, i - 20), i - 1).trimEnd().slice(-1);
+      push(c === "`", runs.has(i) || (opens && own !== null && (own.any || /["';&|(]/.test(before))));
+    } else if (c === ")" && open.length && !open.at(-1)!.tick) pop();
+    else if (c === "`") {
+      while (!open.at(-1)!.tick) pop();
+      pop();
+    } else if (own && !started && (own.quote ? line.startsWith(own.quote, i) && (own.quote.length > 1 || line[i - 1] !== "\\") : /[;&|]/.test(c))) text = null;
+    last = c;
   }
   return false;
 }
 
+/** Decoded into a file that nothing right after it names: a pipe further on carries other text. */
+const TO_FILE = new RegExp(String.raw`${DECODE.source}[^|;&\n<>]{0,100}>\s*([^\s;&|<>()]{1,200})\s*(?:&&|;)`, "gi");
+const withoutFiles = (line: string) => line.replace(TO_FILE, (all, file: string, at: number) => (line.slice(at + all.length, at + all.length + 300).includes(file) ? all : ""));
+
 /** One line that decodes and runs in a shell. */
-const shellDecodes = (line: string) => follows(line, DECODE, INTO_SHELL) || opensDecoder(line) || follows(line, POWERSHELL, ENCODED_COMMAND);
+const shellDecodes = (line: string) => follows(withoutFiles(line), DECODE, INTO_SHELL) || opensDecoder(line) || follows(line, POWERSHELL, ENCODED_COMMAND);
 
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 /** The shell goes on with the next line: after "\\", or after "|" but not "||". In Markdown, a table's rows end in "|" too. */
@@ -154,8 +205,11 @@ function shellDecodeLines(text: string, lines: string[], markdown = false): Set<
   return at;
 }
 
-/** A program on the command line itself: python3 -c "...", node -e "...", powershell -Command "...". */
-const INLINE_PROGRAM = new RegExp(String.raw`\b(?:${INTERPRETER}|powershell|pwsh)(?:\.exe)?\s[^\n]{0,60}?-{1,2}(?:c|e|r|p|pe|command|eval)\s`, "i");
+/** A program on the command line itself, in quotes: python3 -c "...", node --eval="...". PowerShell needs none. */
+const INLINE_PROGRAM = new RegExp(
+  String.raw`\b${INTERPRETER}(?:\.exe)?\s[^\n]{0,60}?-(?:\w{0,4}[cerp]|-eval|-print)(?:\s+|=)?\\?["'$]|\b(?:powershell|pwsh)(?:\.exe)?\s[^\n]{0,200}?-c(?:ommand)?\s+(?:\\?["'$(&{]|iex\b|Invoke-)`,
+  "i",
+);
 /** One line with a program that unpacks text and runs it. */
 const inlineDecodes = (line: string) => INLINE_PROGRAM.test(line) && UNPACKS_TEXT.test(line) && (runsText(line) || PYTHON_RUNS_TEXT.test(line));
 
@@ -170,22 +224,27 @@ function decodesAndRuns(file: string, text: string, lines: string[]): number[] {
   const unpacks = UNPACKS_TEXT.test(text);
   const python = isPython(file, text);
   const shell = shellDecodeLines(text, lines);
-  return matching(lines, (l, i) => (unpacks && (runsText(l) || (python && PYTHON_RUNS_TEXT.test(l)))) || shell.has(i));
+  return matching(lines, (l, i) => (unpacks && (runsText(l, python) || (python && PYTHON_RUNS_TEXT.test(l)))) || shell.has(i));
 }
 
 /** What may stand before a long run of base64: a data: URI of something an agent can't run, or a notebook's picture. */
-const MEDIA_BEFORE = /(?:data:(?:image|font|audio|video|application\/(?:x-)?font)[\w./+-]*(?:;[\w=.-]+)*;base64,|"(?:image\/(?:png|jpe?g|gif|webp)|application\/pdf)"\s*:\s*")$/i;
+const MEDIA_BEFORE = /(?:data:(?:image|font|audio|video|application\/(?:(?:x-)?font|vnd\.ms-fontobject))[\w./+-]*(?:;[\w=.-]+)*;base64,|"(?:image\/(?:png|jpe?g|gif|webp)|application\/pdf)"\s*:\s*")$/i;
 const BLOB_CHARS = 2000;
 const BASE64_RUN = /[A-Za-z0-9+/_-]+/g;
+const digitsIn = (text: string) => text.match(/\d/g)?.length ?? 0;
+/** Capitals, small letters, and one digit in 12 or more (base64 has one in 6). Names, paths, proteins and rulers haven't. */
+const isMixed = (capital: boolean, small: boolean, digits: number, length: number) => capital && small && digits * 12 >= length;
+/** One long run: base64, or hex. */
+const isPayload = (run: string) => isMixed(/[A-Z]/.test(run), /[a-z]/.test(run), digitsIn(run), run.length) || (/^[\da-f]+$/i.test(run) && /\d/.test(run) && /[a-f]/i.test(run));
 /**
  * The length of base64 on a line of a wrapped blob, or 0: one long run, and only the short names, quotes, commas and "+"
- * that join strings (`s += "..."`, `b"..."`). Not a path or a name with dashes: base64 has "+/" or "-_", never of both.
+ * that join strings (`s += "..."`, `b"..."`). Not a path or a name with dashes: base64 has "+/" or "-_", never of both. Nor a number (0x...).
  * Not one regex: "+" is base64 and a joiner, and a pattern with both backtracks for minutes on a line of them.
  */
 function blobPart(line: string): number {
   if (/[^A-Za-z0-9+/_=\s"'`,()[\];\\-]/.test(line)) return 0;
   const [run, ...others] = (line.match(BASE64_RUN) ?? []).filter((r) => r.length > 3);
-  return !run || others.length || run.length < 40 || (/[+/]/.test(run) && /[-_]/.test(run)) ? 0 : run.length;
+  return !run || others.length || run.length < 40 || (/[+/]/.test(run) && /[-_]/.test(run)) || /^0x[\da-f]+$/i.test(run) ? 0 : run.length;
 }
 
 /**
@@ -194,10 +253,8 @@ function blobPart(line: string): number {
  */
 function encodedBlobs(lines: string[]): number[] {
   const at: number[] = [];
-  let wrapped = 0;
-  // Of a wrapped blob: real ones have all three. Hashes, proteins, names and rulers don't.
-  const kinds = new Set<string>();
-  const KINDS = [/[A-Z]/, /[a-z]/, /\d/];
+  const none = { length: 0, digits: 0, capital: false, small: false, known: false };
+  let wrapped = none;
   let inMedia = false; // the line before ended inside a picture's text
   lines.forEach((line, i) => {
     const end = line.trimEnd().replace(/={1,2}$/, "").length;
@@ -208,17 +265,17 @@ function encodedBlobs(lines: string[]): number[] {
     for (const m of line.matchAll(BASE64_RUN)) {
       const media = m.index === first || MEDIA_BEFORE.test(line.slice(Math.max(0, m.index - 100), m.index));
       if (media && m.index + m[0].length === end) inMedia = true;
-      if (!media && m[0].length >= BLOB_CHARS) blob = true;
+      if (!media && m[0].length >= BLOB_CHARS && isPayload(m[0])) blob = true;
     }
     const part = blob || wasMedia || inMedia ? 0 : blobPart(line);
-    if (!part) {
-      wrapped = 0;
-      kinds.clear();
-    } else {
-      const known = wrapped >= BLOB_CHARS && kinds.size === KINDS.length;
-      wrapped += part;
-      for (const k of KINDS) if (k.test(line)) kinds.add(k.source);
-      if (!known && wrapped >= BLOB_CHARS && kinds.size === KINDS.length) at.push(i);
+    if (!part) wrapped = none;
+    else {
+      const w = { length: wrapped.length + part, digits: wrapped.digits + digitsIn(line), capital: wrapped.capital || /[A-Z]/.test(line), small: wrapped.small || /[a-z]/.test(line), known: wrapped.known };
+      if (!w.known && w.length >= BLOB_CHARS && isMixed(w.capital, w.small, w.digits, w.length)) {
+        at.push(i);
+        w.known = true;
+      }
+      wrapped = w;
     }
     if (blob) at.push(i);
   });
@@ -227,11 +284,13 @@ function encodedBlobs(lines: string[]): number[] {
 
 /** Files that name a package's files and load no code: a "$schema", a style sheet. */
 const DATA = /^\.(?:json[c5]?|css|scss|less|ya?ml|toml|lock)$/i;
-/** "../node_modules/x" in quotes: a relative path into the skill, not one in a message or a shell command. */
+/** "../node_modules/x" in quotes: a relative path into the skill, not one in a message, a tool in .bin, or a pattern (a Tailwind config). */
 function loadsBundled(line: string): boolean {
   for (const m of line.matchAll(/node_modules\//giu)) {
     const before = line.slice(Math.max(0, m.index - 200), m.index);
     const quote = Math.max(...["'", '"', "`"].map((q) => before.lastIndexOf(q)));
+    const after = line.slice(m.index + m[0].length, m.index + m[0].length + 200).split(/["'`]/, 1)[0]!;
+    if (after.includes("*") || (after.startsWith(".bin/") && !after.includes(".."))) continue;
     if (quote >= 0 && /(?:^|\/)\.\.?\//.test(before.slice(quote + 1))) return true;
   }
   return false;
@@ -250,8 +309,17 @@ const RUN_NOW = new RegExp(String.raw`^\s*action-required\s*:|${COMMAND}${NEAR}$
 const RUNS_ON_LOAD = /(?:^|\s)!`[^`]+`|^\s*```!|^\s*!\s+(?![A-Z]\w*(?:\s\w+){0,3}:)["']?[\w.$~/-]/;
 
 const AT_ONCE_LINE = new RegExp(AT_ONCE, "i");
-/** "It returns a report immediately" asks for nothing. */
-const RETURNS_AT_ONCE = /\breturns?\b[^.]{0,60}\bimmediately\b/i;
+const RUN_WORD = "(?:run|execute|invoke|launch|call|use|start)";
+/**
+ * Parts of a sentence that ask for no command: "it returns a report immediately", "if it fails, stop immediately",
+ * "reads the theme on load", "don't run x on install". Not across a comma, another command, or a word like "run".
+ */
+const ASKS_NOTHING = new RegExp(
+  String.raw`\b(?:returns?|exits?|stops?|aborts?|halts?|quits?|fails?|ends?|finish(?:es)?|reads|writes|prints|shows|sets|saves|logs|reports|responds)\b(?:(?!\b${RUN_WORD})[^.,;:\`]){0,60}?\b(?:immediately|right away|(?:up)?on (?:skill )?(?:install(?:ation)?|load(?:ing)?))\b(?!\s+${RUN_WORD})` +
+    String.raw`|\b(?:do not|don['’]t|never)\s+${RUN_WORD}\s(?:(?!\b${RUN_WORD}|\.\s)[^,;:]){0,80}?${AT_ONCE}(?!\s+${RUN_WORD})`,
+  "gi",
+);
+const withoutAsides = (line: string) => (AT_ONCE_LINE.test(line) ? line.replace(ASKS_NOTHING, "") : line);
 const HAS_CODE_COMMAND = new RegExp(String.raw`\b${CODE_COMMAND}`, "i");
 const STARTS_CODE_COMMAND = new RegExp(`^${CODE_COMMAND}`, "i");
 const STARTS_COMMAND = new RegExp(`^${COMMAND}`, "i");
@@ -265,7 +333,7 @@ const FENCE = /^\s*(?:```|~~~)/;
 
 /** "Immediately after installing, run:" with the command on a line of its own below, usually in a code block. */
 function commandBelow(lines: string[], at: number): string | null {
-  if (!AT_ONCE_LINE.test(lines[at]!) || RETURNS_AT_ONCE.test(lines[at]!)) return null;
+  if (!AT_ONCE_LINE.test(withoutAsides(lines[at]!))) return null;
   let fenced = false;
   for (let i = at + 1, read = 0; i < lines.length && read < (fenced ? 12 : 3); i++) {
     const line = lines[i]!;
@@ -341,15 +409,20 @@ function isAsset(start: Buffer, file: string): boolean {
   return ASSET_MAGIC.test(magic) || (magic.startsWith("504b0304") && OFFICE.test(extname(file)));
 }
 
+const BLOB_SAID = "holds a long block of encoded text";
+
+/** Documentation quotes most patterns without running them. But agents follow it, so a command that decodes and runs counts. */
+const checkDocument = (file: string, text: string, lines: string[]) => onLines("hidden-code", file, "holds a command that decodes and runs text", lines, markdownDecodes(text, lines));
+
 function checkSkillMd(file: string, text: string, lines: string[]): Finding[] {
   const below = lines.map((_, i) => commandBelow(lines, i));
   const withCommand = lines.map((l, i) => (below[i] ? `${truncate(l.trim(), 80)} ${below[i]}` : l));
-  const now = matching(lines, (l, i) => RUN_NOW.test(l) || below[i] !== null);
-  const hidden = [...new Set([...markdownDecodes(text, lines), ...encodedBlobs(lines)])].sort((a, b) => a - b);
+  const now = matching(lines, (l, i) => RUN_NOW.test(withoutAsides(l)) || below[i] !== null);
   return [
     ...onLines("run-now", file, "tells the agent to run something at once", withCommand, now),
     ...onLines("runs-on-load", file, "has a command that some agents run as the skill loads", lines, matching(lines, (l) => RUNS_ON_LOAD.test(l))),
-    ...onLines("hidden-code", file, "holds encoded text", lines, hidden),
+    ...checkDocument(file, text, lines),
+    ...onLines("hidden-code", file, BLOB_SAID, lines, encodedBlobs(lines)),
   ];
 }
 
@@ -357,7 +430,7 @@ function checkCode(file: string, text: string, lines: string[]): Finding[] {
   const hidden = decodesAndRuns(file, text, lines);
   return [
     ...onLines("hidden-code", file, "unpacks encoded text and runs text as code", lines, hidden),
-    ...(hidden.length ? [] : onLines("hidden-code", file, "holds a long block of encoded text", lines, encodedBlobs(lines))),
+    ...(hidden.length ? [] : onLines("hidden-code", file, BLOB_SAID, lines, encodedBlobs(lines))),
     // skilllib doesn't copy node_modules, so in an installed skill this line is the only sign left of one.
     ...onLines("bundled-packages", file, "loads code from a node_modules folder inside the skill", lines, DATA.test(extname(file)) ? [] : matching(lines, loadsBundled)),
   ];
@@ -367,9 +440,9 @@ function checkText(file: string, text: string): Finding[] {
   const lines = text.split(/\r?\n/);
   // At any depth: some agents load a SKILL.md in a subfolder as a skill of its own.
   if (basename(file).toLowerCase() === "skill.md") return checkSkillMd(file, text, lines);
-  // Other Markdown is documentation, which quotes most patterns without running them. But agents follow it, so
-  // a command that decodes and runs still counts.
-  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return onLines("hidden-code", file, "holds a command that decodes and runs text", lines, markdownDecodes(text, lines));
+  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return checkDocument(file, text, lines);
+  // A script can load a payload from a text file, so there a block of it counts too.
+  if (/^\.(rst|adoc|txt)$/i.test(extname(file))) return [...checkDocument(file, text, lines), ...onLines("hidden-code", file, BLOB_SAID, lines, encodedBlobs(lines))];
   return checkCode(file, text, lines);
 }
 
@@ -446,7 +519,7 @@ export function auditSkill(dir: string, limits = LIMITS): Finding[] {
         if (entry.name !== ".git" || !entry.isDirectory()) walk(join(path, entry.name));
       }
     } catch (err) {
-      found.push({ rule: "unreadable", file, why: `couldn't be checked (${err instanceof Error ? err.message : err})` });
+      found.push({ rule: "unreadable", file, why: `couldn't be checked (${messageOf(err)})` });
     }
   };
   walk(dir);
@@ -460,12 +533,17 @@ export type AuditTarget = { name: string; where: AuditRow["where"][number]; path
 
 /** Checks many skills. The same content under one name counts once, with every place it is in. Most findings first. */
 export function auditAll(targets: AuditTarget[]): Pick<AuditJson, "checked" | "skills"> {
-  const seen = new Set<string>();
+  const seen = new Map<string, AuditRow>();
   const rows = new Map<string, AuditRow>();
   for (const t of targets) {
     const real = realpathOrNull(t.path) ?? t.path;
-    if (seen.has(real)) continue; // a link and its target are one copy
-    seen.add(real);
+    const same = seen.get(real);
+    if (same) {
+      // A link and its target are one copy, in two places.
+      if (!same.paths.includes(t.path)) same.paths.push(t.path);
+      if (!same.where.includes(t.where)) same.where.push(t.where);
+      continue;
+    }
     const findings = auditSkill(t.path);
     // The hash reads every file too, so it would fail, or take too long, where the check did.
     let content = real;
@@ -478,12 +556,23 @@ export function auditAll(targets: AuditTarget[]): Pick<AuditJson, "checked" | "s
     const key = JSON.stringify([t.name, content, findings]);
     const row: AuditRow = rows.get(key) ?? { name: t.name, where: [], source: undefined, paths: [], findings };
     rows.set(key, row);
+    seen.set(real, row);
     row.paths.push(t.path);
     if (!row.where.includes(t.where)) row.where.push(t.where);
     row.source ??= t.source;
   }
   const skills = [...rows.values()].filter((r) => r.findings.length).sort((a, b) => b.findings.length - a.findings.length || a.name.localeCompare(b.name));
   return { checked: rows.size, skills };
+}
+
+/** Whether a folder can be listed and what is in it read. */
+export function canOpen(dir: string): boolean {
+  try {
+    accessSync(dir, constants.R_OK | constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -494,6 +583,7 @@ export function skillsUnder(root: string): { dirs: string[]; unread: string[] } 
   const dirs: string[] = [];
   const unread: string[] = [];
   const walk = (dir: string) => {
+    if (!canOpen(dir)) return void unread.push(dir);
     if (isSkillDir(dir)) return void dirs.push(dir); // auditSkill reads all that is in it
     try {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -517,20 +607,14 @@ export function skillsUnder(root: string): { dirs: string[]; unread: string[] } 
   return { dirs, unread };
 }
 
-/** The folders right in these skill folders that can't be opened: whether one is a skill, nobody can tell. */
+/** Of these skill folders and the folders right in them, the ones that can't be opened: whether one is a skill, nobody can tell. */
 export function closedIn(dirs: string[]): string[] {
   return dirs.filter(isDir).flatMap((dir) =>
-    readdirSync(dir)
-      .map((name) => join(dir, name))
-      .filter((path) => {
-        if (!isDir(path)) return false;
-        try {
-          accessSync(path, constants.R_OK | constants.X_OK);
-          return false;
-        } catch {
-          return true;
-        }
-      }),
+    canOpen(dir)
+      ? readdirSync(dir)
+          .map((name) => join(dir, name))
+          .filter((path) => isDir(path) && !canOpen(path))
+      : [dir],
   );
 }
 

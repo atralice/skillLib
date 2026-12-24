@@ -1,6 +1,7 @@
 import type { Finding } from "./audit.js";
 import { basename } from "node:path";
 import { addRefusal, addSkill, blindSaid, blindWithoutGlobal, copiesDiffer, deleteGlobal, entryExists, importSkill, strandedLinks, inTheWaySaid, trackBlocker, unloadGlobal, withoutForceHint, type Change } from "./library.js";
+import { messageOf } from "./output.js";
 import { realPath } from "./paths.js";
 import { treeHash } from "./skills.js";
 import { knownProjects } from "./project.js";
@@ -36,7 +37,7 @@ export function moveGlobalSkills(
 ): GlobalMove[] {
   const byName = new Map<string, GlobalSkill[]>();
   for (const m of skills) byName.set(m.name, [...(byName.get(m.name) ?? []), m]);
-  return [...byName].map(([name, copies]): GlobalMove => {
+  const moveOne = (name: string, copies: GlobalSkill[], changes: [string, Change][]): GlobalMove => {
     if (copiesDiffer(copies.map((m) => m.path)))
       return { name, moved: false, reason: `your global copies of ${name} differ; nothing moved (keep one first: skilllib tidy --global)`, changes: [] };
     // In a repo you're not moving it to that holds it, an agent that would then lack it (see blindWithoutGlobal):
@@ -54,7 +55,7 @@ export function moveGlobalSkills(
     if (imported === "exists")
       return { name, moved: false, reason: `your library has a different ${name}; nothing moved (update your library from this copy first)`, changes: [] };
     if (group) recordOrigin(name, `group: ${group}`);
-    const changes = roots.map((root) => [root, addSkill(root, name, { allowTracked })] as [string, Change]);
+    for (const root of roots) changes.push([root, addSkill(root, name, { allowTracked })]);
     const skipped = changes.filter(([, c]) => c.action === "skipped");
     // add's own hints (--force) aren't move's: say what to do instead.
     const why = (reason = "") => (withoutForceHint(reason) === reason ? reason : `${withoutForceHint(reason)}: move or remove it there first`);
@@ -84,6 +85,15 @@ export function moveGlobalSkills(
     const left = strandedLinks(name, copies, [...roots, ...knownProjects()], label);
     const failed = copies.map((m) => unloadGlobal(m.path, m.links)).find((r) => !r.ok);
     return failed && !failed.ok ? { name, moved: false, reason: failed.reason, changes, ...risk } : { name, moved: true, changes, ...risk, ...(left.length ? { left } : {}) };
+  };
+  return [...byName].map(([name, copies]) => {
+    const changes: [string, Change][] = [];
+    try {
+      return moveOne(name, copies, changes);
+    } catch (err) {
+      // One that can't be read, say: the others still move, and all are listed, with what was done for this one.
+      return { name, moved: false, reason: `the move stopped: ${messageOf(err)}`, changes };
+    }
   });
 }
 

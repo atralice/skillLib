@@ -8,6 +8,7 @@ import { auditSkill, riskSaid, type Finding } from "./audit.js";
 import { enabledHarnesses, setKeepGlobal } from "./config.js";
 import { globalInstallDirs } from "./harnesses.js";
 import { addSkill, entryExists, importSkill, isLink, linkDir, stash, type Change } from "./library.js";
+import { messageOf } from "./output.js";
 import { realpathOrNull, userHome } from "./paths.js";
 import { projectHere } from "./project.js";
 import { isDir, isSkillDir, readSkillInfo, treeHash, copySkill } from "./skills.js";
@@ -44,7 +45,7 @@ export async function searchSkills(query: string): Promise<SkillHit[]> {
   try {
     res = await fetch(url, { signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS) });
   } catch (err) {
-    throw new Error(timedOut(err) ? `skills.sh search timed out after ${SEARCH_TIMEOUT_MS / 1000}s` : `skills.sh search failed (${err instanceof Error ? err.message : err})`);
+    throw new Error(timedOut(err) ? `skills.sh search timed out after ${SEARCH_TIMEOUT_MS / 1000}s` : `skills.sh search failed (${messageOf(err)})`);
   }
   if (!res.ok) throw new Error(`skills.sh search failed (${res.status})`);
   const data = (await res.json()) as { skills?: { name?: string; source?: string; skillId?: string; id?: string; installs?: number }[] };
@@ -193,7 +194,7 @@ export async function downloadGitHub(owner: string, repo: string, ref = "HEAD"):
     res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   } catch (err) {
     rmSync(dest, { recursive: true, force: true });
-    throw new Error(`couldn't download ${owner}/${repo} (${err instanceof Error ? err.message : err})`);
+    throw new Error(`couldn't download ${owner}/${repo} (${messageOf(err)})`);
   }
   if (!res.ok || !res.body) {
     rmSync(dest, { recursive: true, force: true });
@@ -313,7 +314,7 @@ export function installFound(
       imported = importSkill(dir, { force, findings });
     } catch (err) {
       // One that can't be copied: the others in a pack still are, and all are listed.
-      return { name: basename(dir), source, status: "skipped", reason: `not installed (${err instanceof Error ? err.message : err})`, ...(findings.length ? { findings } : {}) };
+      return { name: basename(dir), source, status: "skipped", reason: `couldn't be installed: ${messageOf(err)}`, ...(findings.length ? { findings } : {}) };
     }
     if (imported.status !== "exists") recordOrigin(imported.name, label);
     const row: InstalledSkill = { ...imported, source };

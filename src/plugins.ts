@@ -397,6 +397,12 @@ function removedFile(): string {
 /** `on`: whether it was on when it was uninstalled (missing in older records: put back on). */
 type Removed = { id: string; scope: string; projectPath?: string; on?: boolean; at: string };
 
+/** Why these skills can't all go into your library, or null. Asked before the first one does: never half done. */
+export function cantCopy(dirs: string[]): string | null {
+  const odd = dirs.filter((dir) => !hasSkillMd(dir)).map((dir) => basename(dir));
+  return odd.length ? `${odd.join(", ")} can't be copied into Your skills, because its SKILL.md isn't a file that can be read` : null;
+}
+
 /**
  * Keeps your skills and removes the plugin that duplicates them. Its other skills (ones you don't already
  * have, in your library or your global folders) are copied into Your skills first, so nothing it brought is lost.
@@ -413,8 +419,8 @@ export function removePlugin(plugin: ClaudePlugin, how: "delete" | "off"): { ok:
   // Your own copy wins: the plugin's version of a skill you have never goes into your library.
   const yours = new Set(machineSkills().filter((m) => m.movable).map((m) => m.name));
   const lacking = plugin.skills.filter((dir) => !yours.has(basename(dir)) && latestVersion(basename(dir)) === null);
-  const odd = lacking.filter((dir) => !hasSkillMd(dir)).map((dir) => basename(dir));
-  if (odd.length) return { ok: false, message: `${plugin.id}: nothing changed; ${odd.join(", ")} can't be copied into Your skills, because its SKILL.md isn't a file that can be read` };
+  const odd = cantCopy(lacking);
+  if (odd) return { ok: false, message: `${plugin.id}: nothing changed; ${odd}` };
   const imported = lacking.map((dir) => importSkill(dir));
   const saved = imported.length ? `; ${imported.map((r) => r.name).join(", ")} copied into Your skills${imported.map(riskNote).join("")}` : "";
   const r = uninstall ? uninstallPlugin(plugin) : setPluginOn(plugin, false);

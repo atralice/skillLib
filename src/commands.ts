@@ -28,11 +28,11 @@ import {
 import { claudeDir, libraryDir, MANIFEST_FILE, PROJECT_SKILLS_DIR, realPath, realpathOrNull, skilllibHome, userHome } from "./paths.js";
 import { findProjectRoot, hasPins, isProjectCandidate, knownProjects, personalPinsDir, pinsIn, projectHere, readableRoots, readManifest, rememberProjects } from "./project.js";
 import { hasSkillMd, isSkillDir, readSkillInfo, skillDirsIn, treeHash } from "./skills.js";
-import { auditAll, closedIn, findingSaid, riskSaid, skillsUnder, type AuditTarget } from "./audit.js";
+import { auditAll, canOpen, closedIn, findingSaid, riskSaid, skillsUnder, type AuditTarget } from "./audit.js";
 import { latestVersion } from "./versions.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { gitInfo, isShared, relativeTo } from "./git.js";
-import { dim, error, green, info, json, plural, printable, red, strandedSaid, success, table, tildify, truncate, warn, yellow } from "./output.js";
+import { dim, error, green, info, json, messageOf, plural, printable, red, strandedSaid, success, table, tildify, truncate, warn, yellow } from "./output.js";
 import { libraryFor, statusIssues, usableHere } from "./here.js";
 import { agentSkillDirs, agentSkillState, installAgentSkill, isShippedSkill, removeAgentSkill } from "./agentSkill.js";
 import { scanUsage, summarize, usesByProject, USAGE_DAYS, type UsageSummary } from "./usage.js";
@@ -532,26 +532,37 @@ export function importSkills(args: Args) {
       process.exitCode = 1;
       continue;
     }
-    const imported = importSkill(dir, { force: args.force });
-    const { name, status: result, findings } = imported;
-    results.push({ path: dir, ...imported });
-    // Said, not refused: the folder is already on this machine.
-    if (findings) warn(`${printable(name)} ${riskSaid(findings)}`);
-    if (result === "exists") {
-      warn(`${name}: the library already has a different version (use --force to replace it)`);
-      process.exitCode = 1;
-      continue;
-    }
-    success(`${printable(name)} ${dim(result === "unchanged" ? "already in library" : result === "added" ? "added to library" : "library updated")}`);
+    try {
+      const imported = importSkill(dir, { force: args.force });
+      const { name, status: result, findings } = imported;
+      results.push({ path: dir, ...imported });
+      // Said, not refused: the folder is already on this machine.
+      if (findings) warn(`${printable(name)} ${riskSaid(findings)}`);
+      if (result === "exists") {
+        warn(`${name}: the library already has a different version (use --force to replace it)`);
+        process.exitCode = 1;
+        continue;
+      }
+      success(`${printable(name)} ${dim(result === "unchanged" ? "already in library" : result === "added" ? "added to library" : "library updated")}`);
 
-    // The real copy of a skill a project tracks (in whichever folder skilllib.json says): the project now
-    // pins the new library version. Any other folder (a clone, a repo that doesn't track it) is left alone.
-    const root = resolve(dir, "..", "..", "..");
-    const dep = projectHere(root) === root ? readManifest(root).skills[name] : undefined;
-    // By real path: the folder given may be the link another agent reads (.claude/skills → .agents/skills).
-    if (dep && realpathOrNull(join(root, dep.dir ?? PROJECT_SKILLS_DIR, name)) === realpathOrNull(dir) && dep.hash !== treeHash(dir)) {
-      const change = addSkill(root, name);
-      if (change.action !== "skipped") info(dim(`  ${basename(root)} now depends on ${name} v${change.to}`));
+      // The real copy of a skill a project tracks (in whichever folder skilllib.json says): the project now
+      // pins the new library version. Any other folder (a clone, a repo that doesn't track it) is left alone.
+      const root = resolve(dir, "..", "..", "..");
+      const dep = projectHere(root) === root ? readManifest(root).skills[name] : undefined;
+      // By real path: the folder given may be the link another agent reads (.claude/skills → .agents/skills).
+      if (dep && realpathOrNull(join(root, dep.dir ?? PROJECT_SKILLS_DIR, name)) === realpathOrNull(dir) && dep.hash !== treeHash(dir)) {
+        const change = addSkill(root, name);
+        if (change.action !== "skipped") info(dim(`  ${basename(root)} now depends on ${name} v${change.to}`));
+      }
+    } catch (err) {
+      // A file in it that can't be read, say: the others are still imported, and all are listed.
+      const reason = messageOf(err);
+      error(`${printable(basename(dir))}: ${reason}`);
+      // It's in the library already when only what comes after that failed.
+      const row = results.at(-1);
+      if (row?.path === dir) row.reason = reason;
+      else results.push({ path: dir, name: basename(dir), status: "skipped", reason });
+      process.exitCode = 1;
     }
   }
   if (args.json) json("import", results);
@@ -897,7 +908,7 @@ const topSkillDirs = (root: string, keep: (dir: string) => boolean = () => true)
 /** The skills in a repo's folders, whoever put them there. By folder, not by pin: a second copy counts too. */
 function repoTargets(root: string): AuditTarget[] {
   const lock = projectSkillsLock(root);
-  return [...topSkillDirs(root), ...nestedEntries(root).map((n) => n.path)].map((path) => ({ name: basename(path), where: "repo", path, source: lock[basename(path)]?.source }));
+  return [...topSkillDirs(root, (d) => canOpen(join(root, d))), ...nestedEntries(root).map((n) => n.path)].map((path) => ({ name: basename(path), where: "repo", path, source: lock[basename(path)]?.source }));
 }
 
 /**
@@ -1389,7 +1400,7 @@ export async function install(args: Args) {
       resolved = await resolveInstallDir(spec);
     } catch (err) {
       process.exitCode = 1;
-      const reason = err instanceof Error ? err.message : String(err);
+      const reason = messageOf(err);
       if (args.json) results.push({ name: input, source: input, status: "skipped", reason });
       else error(reason);
       continue;

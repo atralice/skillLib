@@ -115,6 +115,9 @@ export function treeHash(dir: string): string | null {
   return hash.digest("hex").slice(0, 16);
 }
 
+/** The folder that copySkill fills first. One is left behind when the process is stopped, and it's not a skill. */
+const COPY_IN_PROGRESS = /^\..+\.\d+\.tmp$/;
+
 /**
  * Replaces `to` with a real copy of `from`. Links out of it are followed so the copy
  * never points back at the original: many global skills are symlinks into
@@ -130,6 +133,7 @@ export function copySkill(from: string, to: string) {
   const modeOf = (path: string) => (statSync(path).mode & 0o777) | 0o700;
   try {
     mkdirSync(dirname(to), { recursive: true });
+    rmSync(made, { recursive: true, force: true }); // left by a stopped process that had this one's number
     mkdirSync(made, { mode: modeOf(source) });
     for (const e of entries) {
       if (e.kind === "folder") mkdirSync(dest(e.path), { mode: modeOf(e.path) });
@@ -156,7 +160,7 @@ export function isDir(path: string): boolean {
 export function skillDirsIn(dir: string): string[] {
   if (!isDir(dir)) return [];
   return readdirSync(dir, { withFileTypes: true })
-    .filter((d) => (d.isDirectory() || d.isSymbolicLink()) && isSkillDir(join(dir, d.name)))
+    .filter((d) => (d.isDirectory() || d.isSymbolicLink()) && !COPY_IN_PROGRESS.test(d.name) && isSkillDir(join(dir, d.name)))
     .map((d) => join(dir, d.name))
     .sort();
 }

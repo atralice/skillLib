@@ -52,6 +52,7 @@ import { isDir, readSkillInfo, treeHash } from "../skills.js";
 import { foldersOf } from "../tidy.js";
 import {
   claudeBinary,
+  cantCopy,
   cursorPlugins,
   forgetClaudeBinary,
   installedPlugins,
@@ -538,6 +539,8 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
         p.skills.flatMap((s) => ((why) => (why ? [`${s.name} in ${repo}: ${withoutForceHint(why)}`] : []))(trackBlocker(rootOf(repo), s.name) ?? addRefusal(rootOf(repo), s.name, treeHash(s.path) ?? ""))),
       );
       if (cant.length) return failed(`${id} kept, nothing changed: ${cant.join("; ")}`);
+      const odd = cantCopy(p.skills.map((s) => s.path));
+      if (odd) return failed(`${id} kept, nothing changed: ${odd}`);
       // Copies in, recording the plugin as their origin.
       const imported = p.skills.map((s) => importSkill(s.path));
       const risk = imported.map(riskNote).join("");

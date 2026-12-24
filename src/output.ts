@@ -143,3 +143,6 @@ export function localStamp(ms: number): string {
   const at = new Date(ms);
   return new Date(ms - at.getTimezoneOffset() * 60_000).toISOString().slice(0, 16).replace("T", " ");
 }
+
+/** What went wrong, for a message. */
+export const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));

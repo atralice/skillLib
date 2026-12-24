@@ -143,7 +143,9 @@ export type ImportJson = {
   path: string;
   /** Missing when the folder has no SKILL.md. */
   name?: string;
-  status: "added" | "updated" | "unchanged" | "exists" | "no SKILL.md";
+  status: "added" | "updated" | "unchanged" | "exists" | "no SKILL.md" | "skipped";
+  /** Why it was skipped: a file in it couldn't be read, say. */
+  reason?: string;
   /** Signs of a malicious skill. `import` reports them and still imports: the folder is already yours. */
   findings?: Finding[];
 }[];
@@ -258,7 +260,7 @@ export type AuditJson = {
     paths: string[];
     findings: Finding[];
   }[];
-  /** Folders under a given path that couldn't be opened, so they weren't checked. The command then exits 1. */
+  /** Folders that couldn't be opened, so they weren't checked. The command then exits 1. */
   unread?: string[];
 };
 
