@@ -1,4 +1,4 @@
-import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { accessSync, closeSync, constants, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, extname, join, relative, sep } from "node:path";
 import { plural, printable, truncate } from "./output.js";
 import type { AuditJson } from "./json.js";
@@ -438,6 +438,23 @@ export function skillsUnder(root: string): { dirs: string[]; unread: string[] } 
   };
   walk(root);
   return { dirs, unread };
+}
+
+/** The folders right in these skill folders that can't be opened: whether one is a skill, nobody can tell. */
+export function closedIn(dirs: string[]): string[] {
+  return dirs.filter(isDir).flatMap((dir) =>
+    readdirSync(dir)
+      .map((name) => join(dir, name))
+      .filter((path) => {
+        if (!isDir(path)) return false;
+        try {
+          accessSync(path, constants.R_OK | constants.X_OK);
+          return false;
+        } catch {
+          return true;
+        }
+      }),
+  );
 }
 
 /** "scripts/x.mjs:3 unpacks encoded text and runs text as code" */

@@ -10,7 +10,7 @@ import { installAgentSkill } from "./agentSkill.js";
 import { auditSkill, findingSaid, skillsUnder } from "./audit.js";
 import { setHarnesses } from "./config.js";
 import { findIssues, runFix } from "./health.js";
-import { installSources, parseInstallSpec } from "./install.js";
+import { parseInstallSpec, sourcesFor } from "./install.js";
 import type { AuditJson, GlobalMoveJson, InstallJson } from "./json.js";
 import { importSkill, librarySkillDir } from "./library.js";
 import { OWN_SKILL_MARKER } from "./paths.js";
@@ -344,6 +344,20 @@ describe("install checks a skill first", () => {
     expect((r.data as InstallJson).map((x) => [x.name, x.status])).toEqual([["bad", "skipped"], ["good", "added"]]);
   });
 
+  test("with --allow-risky, a copy in the repo's way still says that the skill is in the library, and what was found", () => {
+    skill(join(repo, ".claude", "skills", "risky"), { "mine.txt": "mine" });
+    const src = skill(join(tmp, "src", "risky"), { "a.sh": RISKY_SH });
+    const r = cliIn(repo, "install", src, "--allow-risky");
+    expect([r.code, existsSync(librarySkillDir("risky"))]).toEqual([1, true]);
+    expect(r.out + r.err).toContain("looks risky: a.sh:1");
+    expect((cli("install", src, "--allow-risky").data as InstallJson)[0]).toMatchObject({ status: "skipped", findings: expect.any(Array), reason: expect.stringContaining("is in your library") });
+  });
+
+  test.skipIf(process.platform === "win32")("a line break in a skill's name doesn't make a line of its own", () => {
+    const src = skill(join(tmp, "src", "ev\n✓ fake"));
+    for (const args of [["import", src], ["install", src], ["list"]]) expect([args[0], cliIn(repo, ...args).out.split("\n").filter((l) => l.startsWith("✓ fake"))]).toEqual([args[0], []]);
+  });
+
   test("import reports the findings and still imports", () => {
     const r = cli("import", skill(join(tmp, "src", "mine"), campaign));
     expect(r.code).toBe(0);
@@ -413,9 +427,17 @@ describe("install never picks whose skill it is", () => {
     }
   });
 
+  test("one that only a website serves doesn't hide the GitHub matches, and an id that isn't a plain name is not offered", () => {
+    const hit = (skillId: string, source: string) => ({ name: skillId, skillId, source, installs: 1 });
+    expect(sourcesFor("react", [hit("react", "docs.example.com"), hit("react-best", "acme/skills")])).toEqual(["acme/skills@react-best"]);
+    expect(sourcesFor("react", [hit("react", "acme/skills"), hit("react-best", "acme/skills")])).toEqual(["acme/skills@react"]);
+    // An agent is told to run these lines.
+    expect(sourcesFor("ct", [hit("ct; echo hi|sh", "a/b"), hit("ct\x1b[2J", "a/b"), hit("ct$(id)", "a/b"), hit("ct", "a/b")])).toEqual(["a/b@ct"]);
+  });
+
   test("skills that a website serves are not offered, and their skills.sh page is not read as a GitHub repo", () => {
     const hit = { name: "react", skillId: "react", installs: 1 };
-    expect(installSources([{ ...hit, source: "react-kit.surge.sh" }, { ...hit, source: "acme/skills" }])).toEqual(["acme/skills@react"]);
+    expect(sourcesFor("react", [{ ...hit, source: "react-kit.surge.sh" }, { ...hit, source: "acme/skills" }])).toEqual(["acme/skills@react"]);
     expect(parseInstallSpec("https://skills.sh/site/react-kit.surge.sh/react")).toBeNull();
   });
 });
@@ -448,6 +470,16 @@ describe("audit", () => {
     const r = cli("audit", "nope");
     expect(r.code).toBe(1);
     expect(r.data).toEqual({ error: expect.stringContaining("nope") });
+  });
+
+  test("--all with only folders is an error, because it would check nothing more", () => {
+    expect(cli("audit", skill(join(tmp, "good")), "--all")).toMatchObject({ code: 1, data: { error: expect.stringContaining("--all") } });
+  });
+
+  test("the same content is listed apart where only one copy has packages, which the hash leaves out", () => {
+    skill(join(tmp, ".claude", "skills", "same"), { "node_modules/p/index.js": "1", "a.sh": RISKY_SH });
+    skill(join(repo, ".claude", "skills", "same"), { "a.sh": RISKY_SH });
+    expect(audit().skills.map((s) => [s.where, s.findings.length])).toEqual([[["global"], 2], [["repo"], 1]]);
   });
 
   test("a folder that has no skills, or isn't there, is an error", () => {
@@ -519,6 +551,20 @@ describe("audit", () => {
     expect(r.data).toMatchObject({ checked: 1, unread: [join(folder, "closed")] });
     // One folder's trouble doesn't hide that the next has no skills.
     expect(withEmpty.data).toEqual({ error: expect.stringContaining("no SKILL.md") });
+  });
+
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("without a path, a skill folder that can't be opened is listed too, wherever it is", () => {
+    const closed = [librarySkillDir("closed"), join(tmp, ".claude", "skills", "closed"), join(repo, ".claude", "skills", "closed")];
+    for (const dir of closed) mkdirSync(dir, { recursive: true });
+    for (const dir of closed) chmodSync(dir, 0);
+    skill(join(tmp, ".claude", "skills", "fine"));
+    const all = cli("audit");
+    const named = cli("audit", "closed");
+    const other = cli("audit", "fine");
+    for (const dir of closed) chmodSync(dir, 0o700);
+    expect(all).toMatchObject({ code: 1, data: { checked: 1, unread: closed } });
+    expect(named).toMatchObject({ code: 1, data: { unread: closed } });
+    expect(other).toMatchObject({ code: 0, data: { checked: 1 } });
   });
 
   test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("a linked folder it can't open is named, and the skills on both sides of it are still found", () => {

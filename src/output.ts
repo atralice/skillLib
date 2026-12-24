@@ -130,10 +130,12 @@ const visible = (s: string) => s.replace(/\x1b\[\d+m/g, "");
 export function table(rows: Record<string, string>[]) {
   if (rows.length === 0) return;
   const keys = Object.keys(rows[0]!);
-  const widths = keys.map((k) => Math.max(k.length, ...rows.map((r) => visible(r[k] ?? "").length)));
+  // A line break in a name must not start a row of its own.
+  rows = rows.map((r) => Object.fromEntries(keys.map((k) => [k, (r[k] ?? "").replace(/[\r\n]/g, "\uFFFD")])));
+  const widths = keys.map((k) => Math.max(k.length, ...rows.map((r) => visible(r[k]!).length)));
   const pad = (s: string, w: number) => s + " ".repeat(Math.max(0, w - visible(s).length));
   info(dim(keys.map((k, i) => pad(k, widths[i]!)).join("  ")));
-  for (const row of rows) info(keys.map((k, i) => pad(row[k] ?? "", widths[i]!)).join("  ").trimEnd());
+  for (const row of rows) info(keys.map((k, i) => pad(row[k]!, widths[i]!)).join("  ").trimEnd());
 }
 
 /** A time as "2026-09-25 20:55", in local time (backups and installs are named in UTC). */

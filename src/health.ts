@@ -1233,9 +1233,8 @@ function repoIssues(root: string, ctx: RepoScan): void {
             label: "Save as a new version in Your skills",
             hint: `${newer ? `becomes v${s.latest! + 1}; v${s.latest}'s changes aren't merged in` : `becomes v${(s.latest ?? 0) + 1}; ${where} uses it`}${gitNote(root, [join(root, MANIFEST_FILE)])}`,
             run: () => {
-              const risk = riskNote(importSkill(s.path, { force: true }));
-              const c = addSkill(root, s.name);
-              if (c.action === "skipped") throw new Error(`${s.name}: ${c.reason}${risk}`);
+              const risk = intoLibrary(s.path, true);
+              const c = track(root, s.name, risk);
               return `${s.name}: saved as v${c.to}; ${where} uses it${risk}`;
             },
           },

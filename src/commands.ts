@@ -28,7 +28,7 @@ import {
 import { claudeDir, libraryDir, MANIFEST_FILE, PROJECT_SKILLS_DIR, realPath, realpathOrNull, skilllibHome, userHome } from "./paths.js";
 import { findProjectRoot, hasPins, isProjectCandidate, knownProjects, personalPinsDir, pinsIn, projectHere, readableRoots, readManifest, rememberProjects } from "./project.js";
 import { isSkillDir, readIfFile, readSkillInfo, skillDirsIn, treeHash } from "./skills.js";
-import { auditAll, findingSaid, riskSaid, skillsUnder, type AuditTarget } from "./audit.js";
+import { auditAll, closedIn, findingSaid, riskSaid, skillsUnder, type AuditTarget } from "./audit.js";
 import { latestVersion } from "./versions.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { gitInfo, isShared, relativeTo } from "./git.js";
@@ -36,11 +36,11 @@ import { dim, error, green, info, json, plural, printable, red, strandedSaid, su
 import { libraryFor, statusIssues, usableHere } from "./here.js";
 import { agentSkillDirs, agentSkillState, installAgentSkill, isShippedSkill, removeAgentSkill } from "./agentSkill.js";
 import { scanUsage, summarize, usesByProject, USAGE_DAYS, type UsageSummary } from "./usage.js";
-import { libraryOrigins, machineSkills, projectSkillsLock, skillsLoadedIn } from "./sources.js";
+import { globalSkillDirs, libraryOrigins, machineSkills, projectSkillsLock, skillsLoadedIn } from "./sources.js";
 import { addRoot, discoverProjects, enabledHarnesses, expandHome, keptGlobal, readConfig, removeRoot, setHarnesses, setHidden, setKeepGlobal, visibleProjects } from "./config.js";
 import { globalInstallDirs, harness, HARNESSES, installDirs, onPath, projectDirsInUse, type HarnessId } from "./harnesses.js";
 import { detailWithGit, findIssues, runFix, usageIssues, type Choice, type Issue } from "./health.js";
-import { installFound, installGlobal, installSources, parseInstallSpec, resolveInstallDir, searchSkills, type InstalledSkill, type SkillHit } from "./install.js";
+import { installFound, installGlobal, parseInstallSpec, resolveInstallDir, searchSkills, sourcesFor, type InstalledSkill, type SkillHit } from "./install.js";
 import { byWeight, checkBrief, freshLabel, libraryFresh, promptTokens, tokenSum, type CheckLever, type CheckRow } from "./check.js";
 import { cursorPlugins, installedPlugins, pluginBackups, pluginNameOf, restorePlugin, setPluginOn, type InstalledPlugin } from "./plugins.js";
 import type { AllChangesJson, ApplyJson, AuditJson, ChangeJson, CheckJson, DoctorJson, GlobalAddJson, GlobalJson, GlobalMoveJson, GlobalRemoveJson, ImportJson, InstallJson, LinkJson, OutdatedJson, PluginJson, ProjectsJson, TidyJson, UsageJson } from "./json.js";
@@ -542,7 +542,7 @@ export function importSkills(args: Args) {
       process.exitCode = 1;
       continue;
     }
-    success(`${name} ${dim(result === "unchanged" ? "already in library" : result === "added" ? "added to library" : "library updated")}`);
+    success(`${printable(name)} ${dim(result === "unchanged" ? "already in library" : result === "added" ? "added to library" : "library updated")}`);
 
     // The real copy of a skill a project tracks (in whichever folder skilllib.json says): the project now
     // pins the new library version. Any other folder (a clone, a repo that doesn't track it) is left alone.
@@ -907,7 +907,9 @@ function repoTargets(root: string): AuditTarget[] {
 export function audit(args: Args) {
   const names = args.positional.filter((p) => !isPath(p));
   const folders = args.positional.filter(isPath);
+  if (args.all && folders.length && !names.length) throw new Error("audit --all checks every repo skilllib knows, and a folder is checked whole: pass one or the other");
   const targets: AuditTarget[] = [];
+  const unread: string[] = [];
   if (names.length || !folders.length) {
     const origins = libraryOrigins();
     const here = projectHere();
@@ -922,11 +924,12 @@ export function audit(args: Args) {
       ...cursorPlugins().flatMap((p) => p.skills.map((path): AuditTarget => ({ name: basename(path), where: "global", path, source: p.id }))),
       ...roots.flatMap(repoTargets),
     );
-    const unknown = names.filter((n) => !targets.some((t) => t.name === n));
+    const inRepos = roots.flatMap((root) => projectDirsInUse(enabledHarnesses()).map((d) => join(root, d)));
+    unread.push(...closedIn([libraryDir(), ...globalSkillDirs(), ...inRepos]).filter((dir) => !names.length || names.includes(basename(dir))));
+    const unknown = names.filter((n) => !targets.some((t) => t.name === n) && !unread.some((dir) => basename(dir) === n));
     if (unknown.length) throw new Error(`no skill named ${unknown.join(", ")} here (a folder needs a path, like ./${unknown[0]})`);
   }
   const picked = names.length ? targets.filter((t) => names.includes(t.name)) : targets;
-  const unread: string[] = [];
   for (const f of folders) {
     const path = resolve(expandHome(f));
     if (!existsSync(path)) throw new Error(`${tildify(path)} doesn't exist`);
@@ -1372,8 +1375,7 @@ export async function install(args: Args) {
       // A name is never enough, not even with one match: anyone can publish a skill under a popular name, and
       // skills.sh's order and install counts have been faked (December 2026). Whoever asked picks the owner.
       const hits = await searchSkills(input).catch(() => [] as SkillHit[]);
-      const exact = hits.filter((h) => h.skillId === input || h.name === input);
-      const sources = installSources(exact.length ? exact : hits).slice(0, 8);
+      const sources = sourcesFor(input, hits).slice(0, 8);
       process.exitCode = 1;
       if (args.json) results.push({ name: input, source: input, status: "skipped", reason: sources.length ? `a name doesn't say whose skill it is. Pass one of these, once you trust its owner: ${sources.join(", ")}` : "not a GitHub repo, skills.sh URL, or folder" });
       else if (sources.length) {
@@ -1432,12 +1434,12 @@ export async function install(args: Args) {
       results.push(...installed);
       if (!args.json) {
         for (const row of installed) {
+          if (row.findings && args.allowRisky) warn(`${printable(row.name)} ${riskSaid(row.findings)} (let through by --allow-risky)`);
           if (row.status === "exists" || row.status === "skipped") {
             warn(printable(`${row.name}: ${row.reason}`));
           } else {
-            if (row.findings) warn(`${printable(row.name)} ${riskSaid(row.findings)} (installed because of --allow-risky)`);
             const where = row.global ? `global ${row.global.map((d) => tildify(d)).join(", ")}` : row.project ? `this project (${row.project.action})` : "your library";
-            success(`${row.name} ${row.status === "unchanged" ? "already in your library" : "installed"} → ${where}`);
+            success(`${printable(row.name)} ${row.status === "unchanged" ? "already in your library" : "installed"} → ${where}`);
             if (row.project) sayMain(row.project);
             if (row.backedUp) info(dim(`  Its edits are in ${tildify(row.backedUp)}; skilllib restore ${row.name} puts them back.`));
           }

@@ -330,15 +330,20 @@ export function installFound(
     row.project = addSkill(root, imported.name, { force, allowTracked });
     if (row.project.action === "skipped") {
       row.status = "skipped";
-      row.reason = row.project.reason;
+      row.reason = `${row.project.reason} (${row.name} is in your library)`;
     }
     return row;
   });
 }
 
-/** Search hits `install` can take: a GitHub repo's. skills.sh also lists skills that any website serves. */
-export function installSources(hits: SkillHit[]): string[] {
-  return hits.map((h) => `${h.source}@${h.skillId}`).filter((s) => parseInstallSpec(s) !== null);
+/**
+ * What to pass to `install` for a name: the skills with just that name, else the other matches. Only a GitHub repo's
+ * (skills.sh also lists skills that any website serves), and only plain ids: an agent runs a command with one of these.
+ */
+export function sourcesFor(name: string, hits: SkillHit[]): string[] {
+  const able = hits.filter((h) => /^[\p{L}\p{N}_./:-]+$/u.test(h.skillId) && parseInstallSpec(`${h.source}@${h.skillId}`));
+  const exact = able.filter((h) => h.skillId === name || h.name === name);
+  return (exact.length ? exact : able).map((h) => `${h.source}@${h.skillId}`);
 }
 
 /** Local folder, or a downloaded GitHub repo. `many` is a repo with several skills and no name picked. */
