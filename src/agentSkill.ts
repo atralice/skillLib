@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { enabledHarnesses } from "./config.js";
 import { globalInstallDirs, HARNESSES, type HarnessId } from "./harnesses.js";
@@ -30,7 +30,13 @@ export function agentSkillDirs(enabled: HarnessId[] = enabledHarnesses()): strin
 
 /** Exactly the skill skilllib ships, and no other file: the marker alone could be anyone's. */
 export function isShippedSkill(dir: string): boolean {
-  return isOurs(dir) && readdirSync(dir).every((f) => ["SKILL.md", OWN_SKILL_MARKER, ".DS_Store"].includes(f)) && readFileSync(join(dir, "SKILL.md"), "utf-8") === shippedSkill();
+  const md = join(dir, "SKILL.md");
+  try {
+    // isFile: a skill can pose as this one with a SKILL.md that links to a device, whose read never ends.
+    return isOurs(dir) && readdirSync(dir).every((f) => ["SKILL.md", OWN_SKILL_MARKER, ".DS_Store"].includes(f)) && statSync(md).isFile() && readFileSync(md, "utf-8") === shippedSkill();
+  } catch {
+    return false; // it can't be read, which the audit then reports
+  }
 }
 
 function isOurs(dir: string): boolean {

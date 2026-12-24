@@ -5,7 +5,7 @@ import { riskNote } from "./audit.js";
 import { importSkill, type Backup } from "./library.js";
 import { claudeDir, readJson, readState, skilllibHome, userHome, writeState } from "./paths.js";
 import { localStamp } from "./output.js";
-import { skillDirsIn } from "./skills.js";
+import { isDir, skillDirsIn } from "./skills.js";
 import { enabledPlugins, installedPluginsJson, machineSkills, pluginDirCandidates, type InstallEntry, type SourcedSkill } from "./sources.js";
 import { latestVersion } from "./versions.js";
 
@@ -186,7 +186,7 @@ export function installedPlugins(): InstalledPlugin[] {
 /** Cursor's marketplace plugins: what they bring, never whether they're on (Cursor keeps that in its database). */
 export function cursorPlugins(): InstalledPlugin[] {
   const cache = join(userHome(), ".cursor", "plugins", "cache");
-  const dirs = (p: string) => (existsSync(p) ? readdirSync(p).filter((d) => !d.startsWith(".") && statSync(join(p, d)).isDirectory()) : []);
+  const dirs = (p: string) => (existsSync(p) ? readdirSync(p).filter((d) => !d.startsWith(".") && isDir(join(p, d))) : []);
   return dirs(cache).flatMap((marketplace) =>
     dirs(join(cache, marketplace)).flatMap((plugin) => {
       const versions = dirs(join(cache, marketplace, plugin)).map((v) => join(cache, marketplace, plugin, v));

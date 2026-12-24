@@ -92,10 +92,35 @@ function follows(line: string, first: RegExp, then: RegExp): boolean {
 /** One line that decodes and runs in a shell. */
 const shellDecodes = (line: string) => follows(line, DECODE, INTO_SHELL) || follows(line, SHELL_OPENS, DECODE) || follows(line, POWERSHELL, ENCODED_COMMAND);
 
+const TABLE_ROW = /^\s*\|.*\|\s*$/;
+/** The shell goes on with the next line: after "\\", or after "|" but not "||". In Markdown, a table's rows end in "|" too. */
+const goesOn = (line: string, markdown: boolean) => /(?:\\|(?<!\|)\|)$/.test(line.trimEnd()) && !(markdown && TABLE_ROW.test(line));
+
+/** The lines with a command that decodes and runs text. One written over several lines counts as its first line. */
+function shellDecodeLines(lines: string[], markdown = false): Set<number> {
+  const at = new Set<number>();
+  for (let start = 0, end = 0; start < lines.length; start = ++end) {
+    const parts: string[] = [];
+    for (; end < lines.length; end++) {
+      const line = lines[end]!;
+      // After "|", the shell passes over empty lines and comments.
+      if (parts.length && /^\s*(?:#|$)/.test(line)) continue;
+      parts.push(line.trimEnd().replace(/\\$/, ""));
+      if (shellDecodes(line)) at.add(end);
+      if (!goesOn(line, markdown)) break;
+    }
+    let own = false;
+    for (let i = start; i <= end && !own; i++) own = at.has(i);
+    if (!own && parts.length > 1 && shellDecodes(parts.join(" "))) at.add(start);
+  }
+  return at;
+}
+
 /** The lines that run decoded text: in a shell, or as code when the file also unpacks some. */
 function decodesAndRuns(text: string, lines: string[]): number[] {
   const unpacks = UNPACKS_TEXT.test(text);
-  return matching(lines, (l) => (unpacks && runsText(l)) || shellDecodes(l));
+  const shell = shellDecodeLines(lines);
+  return matching(lines, (l, i) => (unpacks && runsText(l)) || shell.has(i));
 }
 
 /** What may stand before a long run of base64: a data: URI of something an agent can't run. */
@@ -244,7 +269,8 @@ function checkSkillMd(file: string, lines: string[]): Finding[] {
   const now = matching(lines, (l, i) => RUN_NOW.test(l) || below[i] !== null);
   // Prose can name a decoder in one place and eval in another. A command that decodes and runs, or the payload, can't be prose.
   const blobs = new Set(encodedBlobs(lines));
-  const hidden = matching(lines, (l, i) => shellDecodes(l) || blobs.has(i));
+  const shell = shellDecodeLines(lines, true);
+  const hidden = matching(lines, (_, i) => shell.has(i) || blobs.has(i));
   return [
     ...onLines("run-now", file, "tells the agent to run something at once", withCommand, now),
     ...onLines("runs-on-load", file, "has a command that some agents run as the skill loads", lines, matching(lines, (l) => RUNS_ON_LOAD.test(l))),
@@ -268,7 +294,7 @@ function checkText(file: string, text: string): Finding[] {
   if (basename(file).toLowerCase() === "skill.md") return checkSkillMd(file, lines);
   // Other Markdown is documentation, which quotes most patterns without running them. But agents follow it, so
   // a command that decodes and runs still counts.
-  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return onLines("hidden-code", file, "holds a command that decodes and runs text", lines, matching(lines, shellDecodes));
+  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return onLines("hidden-code", file, "holds a command that decodes and runs text", lines, [...shellDecodeLines(lines, true)]);
   return checkCode(file, text, lines);
 }
 
@@ -321,7 +347,9 @@ export function auditSkill(dir: string, limits = LIMITS): Finding[] {
       }
       if (!st) return; // a link to nothing
       if (!st.isDirectory()) {
-        if (st.isFile()) found.push(...checkFile(path, file, st.size));
+        // A device or a pipe: a read of it can wait, or go on, forever.
+        if (!st.isFile()) found.push({ rule: "unreadable", file, why: "is a device or a pipe, not a file" });
+        else found.push(...checkFile(path, file, st.size));
         return;
       }
       const real = realpathSync(path);

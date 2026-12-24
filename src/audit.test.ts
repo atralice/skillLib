@@ -13,6 +13,7 @@ import { findIssues, runFix } from "./health.js";
 import { installSources, parseInstallSpec } from "./install.js";
 import type { AuditJson, GlobalMoveJson, InstallJson } from "./json.js";
 import { importSkill, librarySkillDir } from "./library.js";
+import { OWN_SKILL_MARKER } from "./paths.js";
 import { removePlugin } from "./plugins.js";
 import { treeHash } from "./skills.js";
 import { machineSkills } from "./sources.js";
@@ -83,7 +84,7 @@ describe("auditSkill", () => {
     const lines = [`url(data:font/woff2;base64,${"QUJD".repeat(n / 4)})`, `"${"../".repeat(n / 3)}"`, "powershell ".repeat(n / 11), "base64 -d ".repeat(n / 10), "node immediately ".repeat(n / 17), "`sh".repeat(n / 3)];
     const start = performance.now();
     // Characters that two parts of one pattern could both take: small, because the time can grow with the square or worse.
-    const pumped = [`${"+".repeat(1999)} `.repeat(10) + "!", `eval${" ".repeat(20_000)}x`, `Run immediately:\n${" ".repeat(20_000)}x`, `base64 -d | python3${" -a".repeat(20_000)}x`, `base64 -d |${" ".repeat(20_000)}x`];
+    const pumped = [`${"+".repeat(1999)} `.repeat(10) + "!", `eval${" ".repeat(20_000)}x`, `Run immediately:\n${" ".repeat(20_000)}x`, `base64 -d | python3${" -a".repeat(20_000)}x`, `base64 -d |${" ".repeat(20_000)}x`, "base64 -d |\n".repeat(50_000)];
     for (const line of [...lines, ...pumped]) rules({ "a.js": line, "SKILL.md": `${MD}${line}\n` });
     expect(performance.now() - start).toBeLessThan(10_000);
   });
@@ -232,6 +233,27 @@ describe("auditSkill", () => {
   test("an interpreter given decoded text as its program counts, as a shell does", () => {
     for (const sh of ['python3 -c "$(echo aGk= | base64 -d)"', "python3 <(echo aGk= | base64 -d)"]) expect([sh, rules({ "a.sh": `${sh}\n` })]).toEqual([sh, ["hidden-code"]]);
     expect(rules({ "a.sh": 'python3 show.py --token "$(echo aGk= | base64 -d)"\n' })).toEqual([]);
+  });
+
+  test("finds a command that decodes and runs when it is split over lines", () => {
+    for (const sh of ["echo aGk= | base64 -d \\\n  | sh\n", "echo aGk= |\n  base64 -d |\n  sh\n", "echo aGk= | base64 -d |\n\n  # run it\n  python3\n"]) {
+      expect([sh, audited({ "a.sh": `cd /tmp\n${sh}` }).map((f) => [f.rule, f.line])]).toEqual([sh, [["hidden-code", 2]]]);
+      expect([sh, rules({ "SKILL.md": `${MD}\`\`\`bash\n${sh}\`\`\`\n`, "reference.md": sh })]).toEqual([sh, ["hidden-code", "hidden-code"]]);
+    }
+    // The rows of a table are not one command, and neither are two commands joined by "||".
+    expect(rules({ "reference.md": "| Command | Use |\n|---|---|\n| base64 -d | decodes |\n| sh | runs a script |\n" })).toEqual([]);
+    expect(rules({ "a.sh": "base64 -d in.txt > out.txt ||\n  sh fallback.sh\n" })).toEqual([]);
+  });
+
+  test.skipIf(process.platform === "win32")("a link to a device is a finding, and neither the hash nor the copy reads it", () => {
+    // /dev/null, because a read of it ends. /dev/zero never does.
+    const dir = skill(join(tmp, "src", "dev"));
+    const before = treeHash(dir);
+    symlinkSync("/dev/null", join(dir, "data"));
+    expect(auditSkill(dir).map((f) => [f.rule, f.file])).toEqual([["unreadable", "data"]]);
+    expect(treeHash(dir)).toBe(before);
+    expect(importSkill(dir).status).toBe("added");
+    expect(readdirSync(librarySkillDir("dev"))).toEqual(["SKILL.md"]);
   });
 
   test("other Markdown counts only for a command that decodes and runs", () => {
@@ -479,6 +501,22 @@ describe("audit", () => {
     const r = skillsUnder(folder);
     chmodSync(closed, 0o700);
     expect([r.dirs.sort(), r.unread]).toEqual([[join(folder, "a-skill"), join(folder, "z-skill")], [join(folder, "link")]]);
+  });
+
+  test("a skill that poses as skilllib's own with a SKILL.md that can't be read doesn't stop the audit of the others", () => {
+    const clone = join(tmp, "clone");
+    skill(join(clone, "risky"), campaign);
+    mkdirSync(join(clone, "posing", "SKILL.md"), { recursive: true });
+    writeFileSync(join(clone, "posing", OWN_SKILL_MARKER), "");
+    const r = audit(clone);
+    expect([r.checked, r.skills.map((s) => s.name)]).toEqual([2, ["risky"]]);
+  });
+
+  test("checks the skills of Cursor's plugins, with a broken link next to them", () => {
+    const market = join(tmp, ".cursor", "plugins", "cache", "market");
+    skill(join(market, "plug", "1.0.0", "skills", "from-cursor"), campaign);
+    if (process.platform !== "win32") symlinkSync(join(tmp, "gone"), join(market, "broken"));
+    expect(audit().skills.map((s) => [s.name, s.where, s.source])).toEqual([["from-cursor", ["global"], "plug@market"]]);
   });
 
   test("checks a plugin that only this repo's settings turn on", () => {

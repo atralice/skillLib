@@ -918,6 +918,8 @@ export function audit(args: Args) {
     targets.push(
       ...librarySkills().map((s): AuditTarget => ({ name: s.name, where: "library", path: s.dir, source: origins[s.name] })),
       ...global.filter((m) => !m.broken).map((m): AuditTarget => ({ name: m.name, where: "global", path: m.path, source: m.origin })),
+      // Not in the machine's skills: skilllib can't tell which of Cursor's plugins are on. A check needs no answer to that.
+      ...cursorPlugins().flatMap((p) => p.skills.map((path): AuditTarget => ({ name: basename(path), where: "global", path, source: p.id }))),
       ...roots.flatMap(repoTargets),
     );
     const unknown = names.filter((n) => !targets.some((t) => t.name === n));
