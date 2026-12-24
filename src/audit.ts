@@ -63,16 +63,16 @@ const INTERPRETER = String.raw`(?:python[\d.]{0,6}|node|bun|deno|perl|ruby|php)`
 /** The command ends here: the line does, or its string, or another command starts. */
 const COMMAND_ENDS = String.raw`(?=["'\`\\;&|)\]}<>#]|\s*(?:$|[;&|)#>]))`;
 /**
- * Into a shell, or into an interpreter that runs what it reads: with no program on its command line, with "-", or
- * with one that calls exec or eval. "| python3 -m json.tool" only reads the text as data.
+ * Into a shell, or into an interpreter that runs what it reads: with no program on its command line, with "-" or
+ * /dev/stdin, or with one that calls exec or eval. "| python3 -m json.tool" only reads the text as data.
  */
 const INTO_SHELL = new RegExp(
   String.raw`\|\s*(?:sudo\s+)?(?:\/usr\/bin\/env\s+)?(?:\/[\w./-]{1,60}\/)?` +
-    String.raw`(?:(?:ba|z|da|k)?sh\b|${INTERPRETER}(?:(?:\s+(?:run\b|-[\w=.:@-]*))*(?:${COMMAND_ENDS}|(?<=\s-)\s)|\s[^|]{0,200}?(?<!-)\b(?:exec|eval)\b))`,
+    String.raw`(?:(?:ba|z|da|k)?sh\b|${INTERPRETER}(?:(?:\s+(?:run\b|-[\w=.:@-]*))*(?:${COMMAND_ENDS}|(?<=\s-)\s|\s+\/dev\/(?:stdin|fd\/0)\b)|\s[^|]{0,200}?(?<!-)\b(?:exec|eval)\b))`,
   "gi",
 );
 /** $(...), <(...) or backticks that a shell or an interpreter runs. */
-const SHELL_OPENS = new RegExp(String.raw`(?<=(?:\beval|\bsource|\b(?:ba|z|da|k)?sh\b|\b${INTERPRETER}\s{1,3}-[cer]\b)[^\n]{0,20})(?:\$\(|<\(|\`)`, "gi");
+const SHELL_OPENS = new RegExp(String.raw`(?<=(?:\beval|\bsource|\b(?:ba|z|da|k)?sh\b|\b${INTERPRETER}\s{1,3}-[cer]\b)[^\n]{0,20})(?:\$\(|<\(|\`)|(?<=\b${INTERPRETER}\s{1,3})<\(`, "gi");
 const POWERSHELL = /\b(?:powershell|pwsh)(?:\.exe)?\b/gi;
 /** PowerShell takes any short form of -EncodedCommand, and -ec. */
 const ENCODED_COMMAND = /\s[-/]e(?:c|nc?o?d?e?d?c?o?m?m?a?n?d?)?\s+["']?[A-Za-z0-9+/=]{16,}/gi;
@@ -312,14 +312,14 @@ export function auditSkill(dir: string, limits = LIMITS): Finding[] {
     if (isFull()) return;
     const file = relative(dir, path).split(sep).join("/") || ".";
     try {
+      files++; // folders, devices and links to nothing too: a disk has many
       const st = statSync(path, { throwIfNoEntry: false });
-      if (!st) return; // a link to nothing
-      files++; // folders and devices too: a disk has many
-      if (st.isFile()) bytes += st.size;
+      if (st?.isFile()) bytes += st.size;
       if (isFull()) {
         found.push({ rule: "unreadable", file, why: "is where the check stopped: the skill is too big, and the rest of it wasn't checked" });
         return;
       }
+      if (!st) return; // a link to nothing
       if (!st.isDirectory()) {
         if (st.isFile()) found.push(...checkFile(path, file, st.size));
         return;

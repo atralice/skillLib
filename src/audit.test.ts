@@ -14,6 +14,7 @@ import { installSources, parseInstallSpec } from "./install.js";
 import type { AuditJson, GlobalMoveJson, InstallJson } from "./json.js";
 import { importSkill, librarySkillDir } from "./library.js";
 import { removePlugin } from "./plugins.js";
+import { treeHash } from "./skills.js";
 import { machineSkills } from "./sources.js";
 
 let tmp: string;
@@ -158,7 +159,7 @@ describe("auditSkill", () => {
   });
 
   test("finds text decoded into any language's interpreter, but not one that reads it as data", () => {
-    for (const run of ["python3", "python3 -u -", "/usr/bin/env python3.12", "sudo node -", "node --input-type=module", "bun run -", "perl", "ruby", "php", 'python3 -c "import sys; exec(sys.stdin.read())"']) {
+    for (const run of ["python3", "python3 -u -", "python3 /dev/stdin", "node /dev/fd/0", "python3 - --quiet", "/usr/bin/env python3.12", "sudo node -", "node --input-type=module", "bun run -", "perl", "ruby", "php", 'python3 -c "import sys; exec(sys.stdin.read())"']) {
       expect([run, rules({ "a.sh": `echo aGk= | base64 -d | ${run}\n` })]).toEqual([run, ["hidden-code"]]);
     }
     expect(rules({ "SKILL.md": `${MD}Set up: \`echo aGk= | base64 -d | python3\`\n` })).toEqual(["hidden-code"]);
@@ -185,9 +186,11 @@ describe("auditSkill", () => {
     expect(rules({ "guide.pdf": Buffer.concat([Buffer.from("%PDF-1.7\n"), binary]) })).toEqual([]);
   });
 
-  test("text in another language or an older encoding is not taken for a binary", () => {
+  test("text in another language is not taken for a binary, nor is one in an older encoding unless most of it can't be read", () => {
     expect(rules({ "a.txt": "説明を読んでください。🎉 Привет, мир!\n".repeat(500) })).toEqual([]);
     expect(rules({ "b.txt": Buffer.from("Lancez le script après chaque changement, puis lisez le résumé à la fin.\n".repeat(500), "latin1") })).toEqual([]);
+    // Russian in Windows-1251: agents can't read it as text, and neither can the check.
+    expect(rules({ "c.txt": Buffer.from("cff0e8e2e5f22c20ece8f0210a".repeat(500), "hex") })).toEqual(["unknown-binary"]);
   });
 
   test("finds packages in a node_modules folder whose name is spelled another way", () => {
@@ -198,6 +201,8 @@ describe("auditSkill", () => {
       // Nor does the library's copy have it.
       importSkill(skill(join(tmp, "src", "spelled"), { [`${name}/p/index.js`]: "1" }), { force: true });
       expect(readdirSync(librarySkillDir("spelled"))).not.toContain(name);
+      // The hash must agree with the copy, or the skill looks edited from the start.
+      expect(treeHash(librarySkillDir("spelled"))).toBe(treeHash(join(tmp, "src", "spelled")));
       rmSync(join(tmp, "src"), { recursive: true });
     }
   });
@@ -216,7 +221,7 @@ describe("auditSkill", () => {
     expect(auditSkill(dir).map((f) => f.rule)).toEqual(["hidden-code"]);
   });
 
-  test.skipIf(process.platform === "win32")("a big folder behind a link to node_modules ends the check too, and isn't hashed", () => {
+  test.skipIf(process.platform === "win32")("a big folder behind a link to node_modules ends the check too", () => {
     const outside = skill(join(tmp, "outside"), Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${i}.txt`, "x"])));
     const dir = skill(join(tmp, "s"), { "node_modules/p/index.js": "1" });
     symlinkSync(outside, join(dir, "node_modules", "far"));
@@ -224,8 +229,8 @@ describe("auditSkill", () => {
     expect(auditSkill(dir, { files: 20, bytes: 1e6 }).map((f) => f.rule)).toEqual(["bundled-packages", "unreadable"]);
   });
 
-  test('python3 -c "$(...)" runs decoded text, as sh -c does', () => {
-    expect(rules({ "a.sh": 'python3 -c "$(echo aGk= | base64 -d)"\n' })).toEqual(["hidden-code"]);
+  test("an interpreter given decoded text as its program counts, as a shell does", () => {
+    for (const sh of ['python3 -c "$(echo aGk= | base64 -d)"', "python3 <(echo aGk= | base64 -d)"]) expect([sh, rules({ "a.sh": `${sh}\n` })]).toEqual([sh, ["hidden-code"]]);
     expect(rules({ "a.sh": 'python3 show.py --token "$(echo aGk= | base64 -d)"\n' })).toEqual([]);
   });
 
