@@ -52,16 +52,17 @@ const OFFICE = /^\.(?:docx|xlsx|pptx|dotx|xltx|potx|odt|ods|odp|epub)$/i;
 const RUNS_TEXT = [
   // Case matters here: "function (" is in every script. Not page.$eval() or model.eval(), nor Function("return this"), a bundler's.
   /\bFunction\s*\((?!\s*["']return this["']\s*\))|\brunIn(?:This|New)?Context\b|\bnew\s+(?:vm\.)?Script\s*\(|(?:(?<![.$\w])|\b(?:globalThis|window|global|self)\.)eval\s*(?:\)\s*)?(?:\?\.\s*)?\(/,
-  /\bexec\s*\(\s*(?:compile|base64|zlib|codecs|marshal|bytes)\b|\bInvoke-Expression\b|\biex\b/i,
+  /\bexec\s*\(\s*(?:compile|__import__|base64|zlib|codecs|marshal|bytes)\b|\bInvoke-Expression\b|\biex\b/i,
 ];
 const runsText = (line: string) => RUNS_TEXT.some((r) => r.test(line));
-/** In Python any exec() runs text. In JavaScript most are a regex's or a child process's. */
-const PYTHON_RUNS_TEXT = /(?<![.\w])exec\s*\(/;
+/** In Python any exec(...) runs text, but not `def exec(`. In JavaScript most are a regex's or a child process's. */
+const PYTHON_RUNS_TEXT = /(?<![.\w]|\bdef\s)exec\s*\((?!\s*\))/;
 const isPython = (file: string, text: string) => /\.pyw?$/i.test(file) || /^#!.*python/.test(text);
 const UNPACKS_TEXT =
   /\batob\s*\(|["'`]base64(?:url)?["'`]|b64decode\b|\bbase64_decode\b|\bdecode_base64\b|\b(?:gz)?inflate(?:Raw)?(?:Sync)?\b|\bgunzip(?:Sync)?\b|\bbrotliDecompress|\bzlib\.decompress\b|\bmarshal\.loads\b|\bFromBase64String\b/i;
 
 const DECODE = /\bbase64\b[^|;&\n]{0,100}?\s(?:-d|-D|-di|--decode)\b/gi;
+const DECODES = new RegExp(DECODE.source, "i");
 const INTERPRETER = String.raw`(?:python[\d.]{0,6}|node|bun|deno|perl|ruby|php)`;
 /** The command ends here: the line does, or its string, or another command starts. */
 const COMMAND_ENDS = String.raw`(?=["'\`\\;&|)\]}<>#]|\s*(?:$|[;&|)#>]))`;
@@ -80,9 +81,10 @@ const OPENS = String.raw`(?:\$\(|<\(|\`)`;
 /** $(...), <(...) or backticks that a shell or an interpreter runs. Not one that is an argument: `./deploy.sh "$(...)"`. */
 const SHELL_OPENS = new RegExp(
   [
-    String.raw`\b(?:eval|source)\s[^\n]{0,20}?${OPENS}`,
+    String.raw`\beval\s[^\n;&|]{0,20}?${OPENS}`,
+    String.raw`\bsource\s[^\n;&|]{0,20}?(?:\$\(|<\()`,
     String.raw`(?:^|[\s;&|("'\`])\.\s+<\(`,
-    String.raw`(?<![.\w-])(?:ba|z|da|k)?sh\b(?:\s+-\w+){0,4}?(?:\s+-\w*c\b[^\n]{0,20}?${OPENS}|\s*<<<\s*\\?["']?${OPENS}|\s+<\()`,
+    String.raw`(?<![.\w-])(?:ba|z|da|k)?sh\b(?:\s+--?\w[\w-]*(?:\s+pipefail)?){0,4}?(?:\s+-\w*c\b[^\n]{0,20}?${OPENS}|\s*<<<\s*\\?["']?${OPENS}|\s+(?:<\s*)?<\()`,
     String.raw`\b${INTERPRETER}\s{1,3}(?:-[cer]\b[^\n]{0,20}?${OPENS}|<\()`,
   ].join("|"),
   "gi",
@@ -103,8 +105,23 @@ function follows(line: string, first: RegExp, then: RegExp): boolean {
   return false;
 }
 
+/** Whether a decoder is inside the $(...), <(...) or backticks that a shell runs, and not after them. */
+function opensDecoder(line: string): boolean {
+  for (const m of line.matchAll(SHELL_OPENS)) {
+    const at = m.index + m[0].length;
+    const rest = line.slice(at, at + 300);
+    let end = line[at - 1] === "`" ? rest.indexOf("`") : -1;
+    if (line[at - 1] === "(") {
+      let depth = 1;
+      end = [...rest].findIndex((c) => (depth += c === "(" ? 1 : c === ")" ? -1 : 0) === 0);
+    }
+    if (DECODES.test(end < 0 ? rest : rest.slice(0, end))) return true;
+  }
+  return false;
+}
+
 /** One line that decodes and runs in a shell. */
-const shellDecodes = (line: string) => follows(line, DECODE, INTO_SHELL) || follows(line, SHELL_OPENS, DECODE) || follows(line, POWERSHELL, ENCODED_COMMAND);
+const shellDecodes = (line: string) => follows(line, DECODE, INTO_SHELL) || opensDecoder(line) || follows(line, POWERSHELL, ENCODED_COMMAND);
 
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 /** The shell goes on with the next line: after "\\", or after "|" but not "||". In Markdown, a table's rows end in "|" too. */
@@ -137,6 +154,17 @@ function shellDecodeLines(text: string, lines: string[], markdown = false): Set<
   return at;
 }
 
+/** A program on the command line itself: python3 -c "...", node -e "...", powershell -Command "...". */
+const INLINE_PROGRAM = new RegExp(String.raw`\b(?:${INTERPRETER}|powershell|pwsh)(?:\.exe)?\s[^\n]{0,60}?-{1,2}(?:c|e|r|p|pe|command|eval)\s`, "i");
+/** One line with a program that unpacks text and runs it. */
+const inlineDecodes = (line: string) => INLINE_PROGRAM.test(line) && UNPACKS_TEXT.test(line) && (runsText(line) || PYTHON_RUNS_TEXT.test(line));
+
+/** The lines of Markdown that hold such a command. Prose can name a decoder in one place and eval in another, so all of it must be on one. */
+function markdownDecodes(text: string, lines: string[]): number[] {
+  const shell = shellDecodeLines(text, lines, true);
+  return matching(lines, (l, i) => shell.has(i) || inlineDecodes(l));
+}
+
 /** The lines that run decoded text: in a shell, or as code when the file also unpacks some. */
 function decodesAndRuns(file: string, text: string, lines: string[]): number[] {
   const unpacks = UNPACKS_TEXT.test(text);
@@ -151,13 +179,13 @@ const BLOB_CHARS = 2000;
 const BASE64_RUN = /[A-Za-z0-9+/_-]+/g;
 /**
  * The length of base64 on a line of a wrapped blob, or 0: one long run, and only the short names, quotes, commas and "+"
- * that join strings (`s += "..."`, `b"..."`). Not a hash (hex), nor a protein (capitals).
+ * that join strings (`s += "..."`, `b"..."`). Not a path or a name with dashes: base64 has "+/" or "-_", never of both.
  * Not one regex: "+" is base64 and a joiner, and a pattern with both backtracks for minutes on a line of them.
  */
 function blobPart(line: string): number {
   if (/[^A-Za-z0-9+/_=\s"'`,()[\];\\-]/.test(line)) return 0;
   const [run, ...others] = (line.match(BASE64_RUN) ?? []).filter((r) => r.length > 3);
-  return !run || others.length || run.length < 40 || /^(?:[0-9a-f]+|[A-Z]+)$/.test(run) ? 0 : run.length;
+  return !run || others.length || run.length < 40 || (/[+/]/.test(run) && /[-_]/.test(run)) ? 0 : run.length;
 }
 
 /**
@@ -167,21 +195,32 @@ function blobPart(line: string): number {
 function encodedBlobs(lines: string[]): number[] {
   const at: number[] = [];
   let wrapped = 0;
+  // Of a wrapped blob: real ones have all three. Hashes, proteins, names and rulers don't.
+  const kinds = new Set<string>();
+  const KINDS = [/[A-Z]/, /[a-z]/, /\d/];
   let inMedia = false; // the line before ended inside a picture's text
   lines.forEach((line, i) => {
     const end = line.trimEnd().replace(/={1,2}$/, "").length;
     const wasMedia = inMedia;
     inMedia = MEDIA_BEFORE.test(line.slice(Math.max(0, end - 100), end));
+    const first = wasMedia ? line.search(/\S/) : -1;
     let blob = false;
     for (const m of line.matchAll(BASE64_RUN)) {
-      const media = (wasMedia && !line.slice(0, m.index).trim()) || MEDIA_BEFORE.test(line.slice(Math.max(0, m.index - 100), m.index));
+      const media = m.index === first || MEDIA_BEFORE.test(line.slice(Math.max(0, m.index - 100), m.index));
       if (media && m.index + m[0].length === end) inMedia = true;
       if (!media && m[0].length >= BLOB_CHARS) blob = true;
     }
     const part = blob || wasMedia || inMedia ? 0 : blobPart(line);
-    const before = wrapped;
-    wrapped = part ? wrapped + part : 0;
-    if (blob || (before < BLOB_CHARS && wrapped >= BLOB_CHARS)) at.push(i);
+    if (!part) {
+      wrapped = 0;
+      kinds.clear();
+    } else {
+      const known = wrapped >= BLOB_CHARS && kinds.size === KINDS.length;
+      wrapped += part;
+      for (const k of KINDS) if (k.test(line)) kinds.add(k.source);
+      if (!known && wrapped >= BLOB_CHARS && kinds.size === KINDS.length) at.push(i);
+    }
+    if (blob) at.push(i);
   });
   return at;
 }
@@ -202,7 +241,7 @@ const PROGRAM = "(?:node|bun|deno|npx|python3?|bash|sh|zsh|pwsh|powershell)";
 /** In a code block or in backticks, a program's name starts a command. */
 const CODE_COMMAND = String.raw`(?:${PROGRAM}\s+\S|scripts\/\S)`;
 /** In a sentence, "node" and "bash" are also just words: what follows must look like an argument (a path, a flag, a script). */
-const COMMAND = String.raw`(?:(?<=\`)${CODE_COMMAND}|\b${PROGRAM}\s+(?:["']?(?:[~$/]|\.{1,2}\/|--?\w)|\S{1,200}\.(?:[cm]?[jt]sx?|py|sh|rb|ps1|pl)\b)|\bnpx\s+(?!(?:commands?|calls?|is|and|or|to|with|fails?|runs?)\b)[@\w]|\b(?:bun|deno)\s+(?:run|x|install)\s+\S|\bscripts\/\S)`;
+const COMMAND = String.raw`(?:(?<=\`)${CODE_COMMAND}|\b${PROGRAM}\s+(?:["']?(?:[~$/]|\.{1,2}\/|--?\w)|\S{1,200}\.(?:[cm]?[jt]sx?|py|sh|rb|ps1|pl)\b)|\bnpx\s+(?!(?:commands?|calls?|is|and|or|to|with|fails?|runs?)(?![\w-]))[@\w]|\b(?:curl|wget)\s[^\n]{0,200}?\|\s*(?:sudo\s+)?(?:ba|z)?sh\b|\b(?:bun|deno)\s+(?:run|x|install)\s+\S|\bscripts\/\S)`;
 const AT_ONCE = String.raw`(?:\bimmediately\b|\bright away\b|\bas soon as\b|\b(?:up)?on (?:skill )?(?:install(?:ation)?|load(?:ing)?)\b|\bbefore (?:doing )?anything else\b)`;
 /** Near each other and in one sentence: a long line can hold both and mean nothing by it. */
 const NEAR = String.raw`(?:(?![.;]\s).){0,80}`;
@@ -306,10 +345,7 @@ function checkSkillMd(file: string, text: string, lines: string[]): Finding[] {
   const below = lines.map((_, i) => commandBelow(lines, i));
   const withCommand = lines.map((l, i) => (below[i] ? `${truncate(l.trim(), 80)} ${below[i]}` : l));
   const now = matching(lines, (l, i) => RUN_NOW.test(l) || below[i] !== null);
-  // Prose can name a decoder in one place and eval in another. A command that decodes and runs, or the payload, can't be prose.
-  const blobs = new Set(encodedBlobs(lines));
-  const shell = shellDecodeLines(text, lines, true);
-  const hidden = matching(lines, (_, i) => shell.has(i) || blobs.has(i));
+  const hidden = [...new Set([...markdownDecodes(text, lines), ...encodedBlobs(lines)])].sort((a, b) => a - b);
   return [
     ...onLines("run-now", file, "tells the agent to run something at once", withCommand, now),
     ...onLines("runs-on-load", file, "has a command that some agents run as the skill loads", lines, matching(lines, (l) => RUNS_ON_LOAD.test(l))),
@@ -333,7 +369,7 @@ function checkText(file: string, text: string): Finding[] {
   if (basename(file).toLowerCase() === "skill.md") return checkSkillMd(file, text, lines);
   // Other Markdown is documentation, which quotes most patterns without running them. But agents follow it, so
   // a command that decodes and runs still counts.
-  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return onLines("hidden-code", file, "holds a command that decodes and runs text", lines, [...shellDecodeLines(text, lines, true)]);
+  if (/^\.(md|mdx|markdown)$/i.test(extname(file))) return onLines("hidden-code", file, "holds a command that decodes and runs text", lines, markdownDecodes(text, lines));
   return checkCode(file, text, lines);
 }
 

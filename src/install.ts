@@ -308,7 +308,13 @@ export function installFound(
     if (findings.length && !allowRisky) {
       return { name: basename(dir), source, status: "skipped", reason: `not installed, it ${riskSaid(findings)} (pass --allow-risky if you trust it)`, findings };
     }
-    const imported = importSkill(dir, { force, findings });
+    let imported: ReturnType<typeof importSkill>;
+    try {
+      imported = importSkill(dir, { force, findings });
+    } catch (err) {
+      // One that can't be copied: the others in a pack still are, and all are listed.
+      return { name: basename(dir), source, status: "skipped", reason: `not installed (${err instanceof Error ? err.message : err})`, ...(findings.length ? { findings } : {}) };
+    }
     if (imported.status !== "exists") recordOrigin(imported.name, label);
     const row: InstalledSkill = { ...imported, source };
     if (imported.status === "exists") {

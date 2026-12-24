@@ -5,7 +5,7 @@ import { riskNote } from "./audit.js";
 import { importSkill, type Backup } from "./library.js";
 import { claudeDir, readJson, readState, skilllibHome, userHome, writeState } from "./paths.js";
 import { localStamp } from "./output.js";
-import { isDir, skillDirsIn } from "./skills.js";
+import { hasSkillMd, isDir, skillDirsIn } from "./skills.js";
 import { enabledPlugins, installedPluginsJson, machineSkills, pluginDirCandidates, type InstallEntry, type SourcedSkill } from "./sources.js";
 import { latestVersion } from "./versions.js";
 
@@ -412,7 +412,10 @@ export function removePlugin(plugin: ClaudePlugin, how: "delete" | "off"): { ok:
   if (uninstall && !claudeBinary()) return { ok: false, message: `${plugin.id}: nothing changed; Claude Code's CLI didn't run (tried \`claude\` on your PATH and ~/.local/bin/claude)` };
   // Your own copy wins: the plugin's version of a skill you have never goes into your library.
   const yours = new Set(machineSkills().filter((m) => m.movable).map((m) => m.name));
-  const imported = plugin.skills.filter((dir) => !yours.has(basename(dir)) && latestVersion(basename(dir)) === null).map((dir) => importSkill(dir));
+  const lacking = plugin.skills.filter((dir) => !yours.has(basename(dir)) && latestVersion(basename(dir)) === null);
+  const odd = lacking.filter((dir) => !hasSkillMd(dir)).map((dir) => basename(dir));
+  if (odd.length) return { ok: false, message: `${plugin.id}: nothing changed; ${odd.join(", ")} can't be copied into Your skills, because its SKILL.md isn't a file that can be read` };
+  const imported = lacking.map((dir) => importSkill(dir));
   const saved = imported.length ? `; ${imported.map((r) => r.name).join(", ")} copied into Your skills${imported.map(riskNote).join("")}` : "";
   const r = uninstall ? uninstallPlugin(plugin) : setPluginOn(plugin, false);
   if (!r.ok) return { ok: false, message: `${r.message}${saved}` };

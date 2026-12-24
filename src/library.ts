@@ -7,7 +7,7 @@ import { ALL_PROJECT_DIRS, harness, installDirs, projectDirsInUse, type HarnessI
 import { allowsTrackedLinks, enabledHarnesses, setKeepGlobal } from "./config.js";
 import { excludePersonal, knownProjects, mainCheckout, personalPinsFile, pinsIn, readManifest, writeManifest, type Dependency, type Manifest } from "./project.js";
 import { globalSkillDirs, libraryOrigins, originFor, projectSkillsLock, recordOrigin } from "./sources.js";
-import { copySkill, isDir, readIfFile, readSkillInfo, skillDirsIn, treeHash } from "./skills.js";
+import { copySkill, hasSkillMd, isDir, readSkillInfo, skillDirsIn, treeHash } from "./skills.js";
 import { localStamp, tildify } from "./output.js";
 import { forgetLatest, getVersion, latestVersion, versionDir, versionForHash } from "./versions.js";
 
@@ -1246,7 +1246,7 @@ export function importSkill(
   dir: string,
   { force = false, findings = auditSkill(dir) }: { force?: boolean; findings?: Finding[] } = {},
 ): { name: string; status: "added" | "updated" | "unchanged" | "exists"; findings?: Finding[] } {
-  if (readIfFile(join(dir, "SKILL.md")) === null) throw new Error(`${dir}: its SKILL.md isn't a file that can be read`);
+  if (!hasSkillMd(dir)) throw new Error(`${dir}: its SKILL.md isn't a file that can be read`);
   const name = basename(dir);
   const risk = findings.length ? { findings } : {};
   const to = librarySkillDir(name);

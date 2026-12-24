@@ -27,7 +27,7 @@ import {
 } from "./library.js";
 import { claudeDir, libraryDir, MANIFEST_FILE, PROJECT_SKILLS_DIR, realPath, realpathOrNull, skilllibHome, userHome } from "./paths.js";
 import { findProjectRoot, hasPins, isProjectCandidate, knownProjects, personalPinsDir, pinsIn, projectHere, readableRoots, readManifest, rememberProjects } from "./project.js";
-import { isSkillDir, readIfFile, readSkillInfo, skillDirsIn, treeHash } from "./skills.js";
+import { hasSkillMd, isSkillDir, readSkillInfo, skillDirsIn, treeHash } from "./skills.js";
 import { auditAll, closedIn, findingSaid, riskSaid, skillsUnder, type AuditTarget } from "./audit.js";
 import { latestVersion } from "./versions.js";
 import { acquireLock, releaseLock } from "./lock.js";
@@ -526,7 +526,7 @@ export function importSkills(args: Args) {
   }
   const results: ImportJson = [];
   for (const dir of dirs) {
-    if (readIfFile(join(dir, "SKILL.md")) === null) {
+    if (!hasSkillMd(dir)) {
       warn(`${tildify(dir)}: no SKILL.md${isSkillDir(dir) ? " that can be read" : ""}, skipping`);
       results.push({ path: dir, status: "no SKILL.md" });
       process.exitCode = 1;
