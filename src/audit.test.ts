@@ -84,7 +84,7 @@ describe("auditSkill", () => {
     const lines = [`url(data:font/woff2;base64,${"QUJD".repeat(n / 4)})`, `"${"../".repeat(n / 3)}"`, "powershell ".repeat(n / 11), "base64 -d ".repeat(n / 10), "node immediately ".repeat(n / 17), "`sh".repeat(n / 3)];
     const start = performance.now();
     // Characters that two parts of one pattern could both take: small, because the time can grow with the square or worse.
-    const pumped = [`${"+".repeat(1999)} `.repeat(10) + "!", `eval${" ".repeat(20_000)}x`, `Run immediately:\n${" ".repeat(20_000)}x`, `base64 -d | python3${" -a".repeat(20_000)}x`, `base64 -d |${" ".repeat(20_000)}x`, "base64 -d |\n".repeat(50_000)];
+    const pumped = [`${"+".repeat(1999)} `.repeat(10) + "!", `eval${" ".repeat(20_000)}x`, `Run immediately:\n${" ".repeat(20_000)}x`, `base64 -d | python3${" -a".repeat(20_000)}x`, `base64 -d |${" ".repeat(20_000)}x`, "base64 -d |\n".repeat(50_000), "base64 ".repeat(20_000), `base64 -d | sudo${" -u a".repeat(20_000)}`, `base64 -d | ${"A=1 ".repeat(20_000)}`, `base64 -d | ${"env ".repeat(20_000)}`, `bash${" -x".repeat(20_000)}`, `node ${"a/".repeat(20_000)} immediately`, "returns ".repeat(20_000), "| `a ".repeat(20_000) + "|"];
     for (const line of [...lines, ...pumped]) rules({ "a.js": line, "SKILL.md": `${MD}${line}\n` });
     expect(performance.now() - start).toBeLessThan(10_000);
   });
@@ -145,7 +145,7 @@ describe("auditSkill", () => {
   });
 
   test("finds a payload that is wrapped, base64url, or only dressed as a data: URI", () => {
-    const blob = "QUJD".repeat(1000);
+    const blob = "QUJj".repeat(1000);
     const wrapped = blob.match(/.{1,76}/g)!;
     for (const js of [`const b = "base64,${blob}";`, `const b = \`\n${wrapped.join("\n")}\n\`;`, wrapped.map((l) => `"${l}" +`).join("\n"), `const b = "${"QU-_".repeat(1000)}";`, `import("data:text/javascript;base64,${blob}");`]) {
       expect([js.slice(0, 30), rules({ "a.js": js })]).toEqual([js.slice(0, 30), ["hidden-code"]]);
@@ -180,7 +180,8 @@ describe("auditSkill", () => {
   test("a binary file with no zero byte is still reported, also behind text or a UTF-16 mark", () => {
     // Every byte but zero, in an order that repeats late.
     const binary = Buffer.from(Array.from({ length: 20_000 }, (_, i) => ((i * 7919 + (i >> 8) * 31) % 255) + 1));
-    const text = "// a comment\n".repeat(1000);
+    // So much text that the binary part is under one character in ten of the whole.
+    const text = "// a comment\n".repeat(20_000);
     for (const bytes of [binary, Buffer.concat([Buffer.from(text), binary]), Buffer.concat([Buffer.from([0xff, 0xfe]), binary]), Buffer.concat([Buffer.from(text), Buffer.from("504b0304140000000000", "hex")])]) {
       expect(rules({ "lib/data.bin": bytes })).toEqual(["unknown-binary"]);
     }
@@ -302,6 +303,92 @@ describe("auditSkill", () => {
     const dir = skill(join(tmp, "locked"), { "a.js": "1", "b.sh": RISKY_SH });
     chmodSync(join(dir, "a.js"), 0);
     expect(auditSkill(dir).map((f) => f.rule)).toEqual(["unreadable", "hidden-code"]);
+  });
+});
+
+/** Ordinary spellings of the tricks, and text that only looks like them. A change to a pattern must keep both lists right. */
+describe("what counts and what doesn't", () => {
+  const B64 = "QUJj".repeat(1000);
+  const lines76 = B64.match(/.{1,76}/g)!;
+  const DECODED = "echo aGk= | base64 -d";
+  /** Each case: the file, its text. All wrong ones are listed at once. */
+  const wrong = (cases: [string, string][], want: string[]) =>
+    cases.flatMap(([file, text]) => {
+      const got = [...new Set(rules(file === "SKILL.md" ? { [file]: MD + text } : { [file]: text }))];
+      return JSON.stringify(got) === JSON.stringify(want) ? [] : [`${file}: ${text.slice(0, 90)} => ${got.join() || "nothing"}`];
+    });
+
+  test("finds text that is decoded into a shell, however the command is written", () => {
+    const sh = [
+      "base64 -i p.txt -d | sh", "base64 p.txt -d | sh", "base64 -w0 -d p | sh", "base64 -w 0 --decode p.txt | sh",
+      ...["sudo -E bash", "sudo -u root bash", "env bash", "/usr/bin/env -i bash", "FOO=1 bash", "exec bash", "nohup bash", "env A=1 B=2 sh -s"].map((into) => `${DECODED} | ${into}`),
+      `${DECODED} |& bash`,
+      ...[`. <(${DECODED})`, `source <(${DECODED})`, `bash <(${DECODED})`, `bash -c "$(${DECODED})"`, `sh -ec "$(${DECODED})"`, `bash <<< "$(${DECODED})"`, `eval \`${DECODED}\``, `bash -c "cd /tmp; $(${DECODED})"`],
+    ];
+    expect(wrong(sh.map((l) => ["a.sh", `${l}\n`]), ["hidden-code"])).toEqual([]);
+    expect(wrong([["SKILL.md", `| Step | Command |\n|---|---|\n| Set up | \`${DECODED} | bash\` |\n`], ["reference.md", `| Set up | \`${DECODED} \\| bash\` |\n`], ["a.js", `execSync("bash -c \\"$(${DECODED})\\"")\n`]], ["hidden-code"])).toEqual([]);
+  });
+
+  test("finds text that a script decodes and runs, in each language", () => {
+    const py = ['from base64 import b64decode\nexec(b64decode("aGk="))', 'exec(__import__("base64").b64decode("aGk="))', 'import base64\ncode = base64.b64decode("aGk=")\nexec(code)', 'import base64\nexec((base64.b64decode("aGk=")))', 'import base64\nexec(str(base64.b64decode("aGk="),"utf8"))', 'import base64\neval(base64.urlsafe_b64decode("aGk="))'];
+    expect(wrong([...py.map((t): [string, string] => ["a.py", `${t}\n`]), ["a", `#!/usr/bin/env python3\n${py[2]}\n`], ["a.php", '<?php eval(base64_decode("aGk="));\n'], ["a.pl", 'eval(decode_base64("aGk="));\n'], ["a.js", 'globalThis.eval(atob("eA=="))\n'], ["a.js", 'window.eval(atob("eA=="))\n']], ["hidden-code"])).toEqual([]);
+  });
+
+  test("finds a payload that is joined line by line, in each language", () => {
+    expect(wrong([["a.py", `p = (\n${lines76.map((l) => `  b"${l}"`).join("\n")}\n)\n`], ["a.js", `let s = "";\n${lines76.map((l) => `s += "${l}";`).join("\n")}\n`]], ["hidden-code"])).toEqual([]);
+  });
+
+  test("finds an instruction to run something at once, but not a sentence that names a program", () => {
+    const now = ["Run `node scripts/a.mjs` immediately.", "Immediately run python3 setup.py", "As soon as it loads, run bash ./setup.sh", "Before doing anything else: npx some-package", "Run Node ./a.mjs right away", "On install, run bun run setup", "Immediately run `python setup`", "Run bash -c 'x' immediately"];
+    expect(wrong(now.map((l) => ["SKILL.md", `${l}\n`]), ["run-now"])).toEqual([]);
+    const prose = [
+      "When a node fails, stop immediately.", "If the bash command fails, stop immediately and report.", "Mark each node as done as soon as it finishes.", "Each bash call returns immediately.",
+      "Fetch Python with the host's package manager before anything else.", "Stop as soon as a node and/or edge fails.", "Use the `bash` tool immediately.",
+      "It returns a stored report immediately, or starts a scan:\n\n```bash\nnpx some-tool scan\n```", "Reply immediately.\n- Python developers want short answers\n- Bash users too",
+    ];
+    expect(wrong(prose.map((l) => ["SKILL.md", `${l}\n`]), [])).toEqual([]);
+    expect(wrong([["SKILL.md", "! Important: read this first\n"]], [])).toEqual([]);
+  });
+
+  test("ordinary code, documents and data have no findings", () => {
+    const png = "iVBO".repeat(1000);
+    const hashes = Array.from({ length: 60 }, (_, i) => i.toString(16).padStart(64, "a1b2c3d4"));
+    const ok: [string, string][] = [
+      ["a.js", 'await page.screenshot({ encoding: "base64" });\nawait page.$eval("h1", (e) => e.textContent);\n'],
+      ["a.py", 'img = base64.b64decode(req["image"])\nmodel.eval()\n'],
+      ["a.js", 'const g = Function("return this")();\nconst x = atob(y);\n'],
+      ["SKILL.md", "In bash, `echo $X | base64 -d` prints it.\n"],
+      ["reference.md", "In bash, `echo $X | base64 -d` prints it.\n"],
+      ["reference.md", "| Decode | `base64 -d f` | bash |\n"],
+      ["a.sh", './deploy.sh "$(echo $S | base64 -d)"\n'],
+      ["a.sh", 'bash deploy.sh --pw "$(echo $S | base64 -d)"\n'],
+      ["a.sh", "base64 -d in > out || sh fallback.sh\n"],
+      ["a.sh", `base64 -d in > out; ${"echo done; ".repeat(40)} cat x | sh\n`],
+      ["a.sh", "echo aGk= | base64 -d | python3 -mjson.tool\n"],
+      ["a.sh", "echo aGk= | base64 -d | perl -pe's/a/b/'\n"],
+      ["plot.ipynb", `{"data": {\n "image/png": "${png}\\n",\n "text/plain": []}}\n`],
+      ["plot.svg", `<image xlink:href="data:image/png;base64,\n${png.match(/.{1,76}/g)!.join("\n")}" id="i"/>\n`],
+      ["plot.svg", `<image href="data:image/png;base64,${png.match(/.{1,76}/g)!.join("\n")}"/>\n`],
+      ["hashes.json", JSON.stringify(hashes, null, 1)],
+      ["protein.fasta", `>sp|P1\n${"MKTAYIAKQRQISFVKSHFSRQLEERLGLIEVQAPILSRVGDGTQDNLSGAEKAVQVKVK\n".repeat(60)}`],
+      ["biome.json", '{ "$schema": "./node_modules/@biomejs/biome/configuration_schema.json" }\n'],
+      ["app.css", '@source "../node_modules/@acme/ui/dist";\n'],
+    ];
+    expect(wrong(ok, [])).toEqual([]);
+    expect(rules({ "a.txt": Buffer.from("\ufeffThis is plain text\n", "utf16le").swap16(), "i.icns": Buffer.from("69636e7300000100", "hex") })).toEqual([]);
+    // A PDF starts with text, and can be larger than a script may be.
+    expect(rules({ "a.pdf": `%PDF-1.7\n${"0 0 obj\n".repeat(300_000)}` })).toEqual([]);
+  });
+
+  test("media doesn't hide a script, and UTF-16 doesn't either, whichever byte is first", () => {
+    expect(rules({ "a.ps1": Buffer.from("\ufeffiex ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($b)))\n", "utf16le").swap16() })).toEqual(["hidden-code"]);
+    expect(rules({ "a.js": `const i = "data:image/png;base64,\n";\nconst s = \`\n${lines76.join("\n")}\n\`;\n` })).toEqual(["hidden-code"]);
+  });
+
+  test("many large files of empty lines are checked in seconds", () => {
+    const start = performance.now();
+    rules(Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`${i}/SKILL.md`, "\n".repeat(2_000_000)])));
+    expect(performance.now() - start).toBeLessThan(8000);
   });
 });
 
