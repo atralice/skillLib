@@ -3,7 +3,16 @@ import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, st
 import { basename, join, relative, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 
-const IGNORED = new Set([".DS_Store", ".git", "node_modules"]);
+const IGNORED = new Set([".DS_Store", ".git"]);
+
+/**
+ * A folder that "node_modules" in an import opens. Disks on a Mac and on Windows ignore case, and a Mac also
+ * reads "ſ" as "s", so the name is compared in upper case, which folds both.
+ */
+export const isNodeModules = (name: string) => name.toUpperCase() === "NODE_MODULES";
+
+/** What isn't part of a skill: left out of its copies and its hash. */
+const isLeftOut = (name: string) => IGNORED.has(name) || isNodeModules(name);
 
 export type SkillInfo = { name: string; description: string };
 
@@ -38,7 +47,7 @@ function listFiles(dir: string, seen = new Set<string>()): string[] {
   if (seen.has(real)) return [];
   seen.add(real);
   return readdirSync(dir)
-    .filter((entry) => !IGNORED.has(entry))
+    .filter((entry) => !isLeftOut(entry))
     .flatMap((entry) => {
       const full = join(dir, entry);
       // A link to nothing has no content: skip it rather than fail on the whole skill.
@@ -76,7 +85,7 @@ export function copySkill(from: string, to: string) {
   // existsSync: a link to nothing (dereferenced, there's nothing to copy) is left out.
   // A link back to the skill or above it (`self -> .`) would copy forever: it's left out.
   const loops = (src: string) => src !== source && ((r) => r === source || source.startsWith(r + sep))(realpathSync(src));
-  cpSync(source, to, { recursive: true, dereference: true, filter: (src) => !IGNORED.has(basename(src)) && existsSync(src) && !loops(src) });
+  cpSync(source, to, { recursive: true, dereference: true, filter: (src) => !isLeftOut(basename(src)) && existsSync(src) && !loops(src) });
 }
 
 /** A folder (not a file someone left where a skills folder goes). */

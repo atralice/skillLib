@@ -3,7 +3,7 @@ import { basename, extname, join, relative, sep } from "node:path";
 import { plural, printable, truncate } from "./output.js";
 import type { AuditJson } from "./json.js";
 import { realpathOrNull } from "./paths.js";
-import { isDir, isSkillDir, skillDirsIn, treeHash } from "./skills.js";
+import { isDir, isNodeModules, isSkillDir, skillDirsIn, treeHash } from "./skills.js";
 
 /**
  * - bundled-packages: a node_modules folder in the skill, or a script that loads code from one
@@ -12,7 +12,7 @@ import { isDir, isSkillDir, skillDirsIn, treeHash } from "./skills.js";
  * - hidden-code:      text that is decoded and run, a long block of encoded text, or a text file too big to check
  * - run-now:          SKILL.md tells the agent to run something at once
  * - runs-on-load:     SKILL.md has a command that some agents run as the skill loads
- * - unreadable:       a file or folder that couldn't be checked
+ * - unreadable:       a file or folder that couldn't be checked, or a skill too big to check whole
  */
 export type FindingRule = "bundled-packages" | "executable" | "unknown-binary" | "hidden-code" | "run-now" | "runs-on-load" | "unreadable";
 
@@ -31,6 +31,8 @@ export type Finding = {
 const MAX_TEXT_BYTES = 2 * 1024 * 1024;
 /** Larger images and videos are reported, not searched for code. */
 const MAX_ASSET_BYTES = 32 * 1024 * 1024;
+/** For one skill. Far above a real one (about 150 files), and low enough that a link to "/" ends in seconds. */
+const LIMITS = { files: 5000, bytes: 128 * 1024 * 1024 };
 const EXCERPT_CHARS = 160;
 
 /** Lines shown per rule and file. The rest are counted, so a harmless first line can't stand for them all. */
@@ -57,11 +59,23 @@ const UNPACKS_TEXT =
   /\batob\s*\(|["'`]base64(?:url)?["'`]|\bb64decode\b|\binflate(?:Raw)?(?:Sync)?\b|\bgunzip(?:Sync)?\b|\bbrotliDecompress|\bzlib\.decompress\b|\bmarshal\.loads\b|\bFromBase64String\b/i;
 
 const DECODE = /\bbase64\s+(?:-d|-D|-di|--decode)\b/gi;
-const INTO_SHELL = /\|\s*(?:sudo\s+)?(?:\/usr\/bin\/env\s+)?(?:\/[\w./-]{1,60}\/)?(?:ba|z|da|k)?sh\b/gi;
-/** $(...), <(...) or backticks that a shell runs. */
-const SHELL_OPENS = /(?<=(?:\beval|\bsource|\b(?:ba|z|da|k)?sh\b)[^\n]{0,20})(?:\$\(|<\(|`)/gi;
-const POWERSHELL = /\bpowershell(?:\.exe)?\b/gi;
-const ENCODED_COMMAND = /\s-e(?:nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{16,}/gi;
+const INTERPRETER = String.raw`(?:python[\d.]{0,6}|node|bun|deno|perl|ruby|php)`;
+/** The command ends here: the line does, or its string, or another command starts. */
+const COMMAND_ENDS = String.raw`(?=["'\`\\;&|)\]}<>#]|\s*(?:$|[;&|)#>]))`;
+/**
+ * Into a shell, or into an interpreter that runs what it reads: with no program on its command line, with "-", or
+ * with one that calls exec or eval. "| python3 -m json.tool" only reads the text as data.
+ */
+const INTO_SHELL = new RegExp(
+  String.raw`\|\s*(?:sudo\s+)?(?:\/usr\/bin\/env\s+)?(?:\/[\w./-]{1,60}\/)?` +
+    String.raw`(?:(?:ba|z|da|k)?sh\b|${INTERPRETER}(?:(?:\s+(?:run\b|-[\w=.:@-]*))*(?:${COMMAND_ENDS}|(?<=\s-)\s)|\s[^|]{0,200}?(?<!-)\b(?:exec|eval)\b))`,
+  "gi",
+);
+/** $(...), <(...) or backticks that a shell or an interpreter runs. */
+const SHELL_OPENS = new RegExp(String.raw`(?<=(?:\beval|\bsource|\b(?:ba|z|da|k)?sh\b|\b${INTERPRETER}\s{1,3}-[cer]\b)[^\n]{0,20})(?:\$\(|<\(|\`)`, "gi");
+const POWERSHELL = /\b(?:powershell|pwsh)(?:\.exe)?\b/gi;
+/** PowerShell takes any short form of -EncodedCommand, and -ec. */
+const ENCODED_COMMAND = /\s[-/]e(?:c|nc?o?d?e?d?c?o?m?m?a?n?d?)?\s+["']?[A-Za-z0-9+/=]{16,}/gi;
 
 /** Whether `then` comes at most 300 characters after `first`. One pass over each: one regex for both is slow on a crafted line. */
 function follows(line: string, first: RegExp, then: RegExp): boolean {
@@ -123,7 +137,7 @@ function encodedBlobs(lines: string[]): number[] {
 
 /** "../node_modules/x" in quotes: a relative path into the skill, not one in a message or a shell command. */
 function loadsBundled(line: string): boolean {
-  for (const m of line.matchAll(/node_modules\//g)) {
+  for (const m of line.matchAll(/node_modules\//giu)) {
     const before = line.slice(Math.max(0, m.index - 200), m.index);
     const quote = Math.max(...["'", '"', "`"].map((q) => before.lastIndexOf(q)));
     if (quote >= 0 && /(?:^|\/)\.\.?\//.test(before.slice(quote + 1))) return true;
@@ -200,6 +214,23 @@ function isProgram(start: Buffer): boolean {
 /** Names that agents run or read as text. No extension too: a shell or Node runs those. */
 const RUNNABLE = /^(?:\.(?:[cm]?[jt]sx?|pyw?|rb|pl|php|lua|(?:ba|z|fi|k)?sh|command|psm?1|bat|cmd|vbs|mdx?|markdown))?$/i;
 
+/** Control characters (not the ones text uses), and what is left of bytes that are no text in this encoding. */
+const NOT_TEXT = /[^\P{C}\p{Cf}\t\n\f\r\x1b]|\ufffd/gu;
+const PART_CHARS = 1024;
+/**
+ * A zero byte, or a part where more than one character in ten isn't text. Not any such character: a file in an
+ * older encoding has some. By parts, so that text around it doesn't lower the share.
+ */
+function isBinary(text: string): boolean {
+  if (text.includes("\0")) return true;
+  for (let i = 0; i < text.length; i += PART_CHARS) {
+    const part = text.slice(i, i + PART_CHARS);
+    const bad = part.match(NOT_TEXT)?.length ?? 0;
+    if (bad >= 16 && bad > part.length / 10) return true;
+  }
+  return false;
+}
+
 function isAsset(start: Buffer, file: string): boolean {
   // "GIF89a=1" and "BM=1" are also valid JavaScript. No script starts with a zero byte, as Finder's .DS_Store does.
   if (start[0] !== 0 && RUNNABLE.test(extname(file))) return false;
@@ -245,10 +276,12 @@ function checkFile(path: string, file: string, size: number): Finding[] {
   const start = head(path, 8192);
   if (isProgram(start)) return [{ rule: "executable", file, why: "is a compiled program" }];
   // PowerShell reads scripts in UTF-16, where every other byte is zero.
-  const utf16 = start.length >= 2 && start[0] === 0xff && start[1] === 0xfe;
-  if (utf16 || !start.includes(0)) {
+  const encoding = start.length >= 2 && start[0] === 0xff && start[1] === 0xfe ? "utf16le" : "utf-8";
+  if (!isBinary(start.toString(encoding))) {
     if (size > MAX_TEXT_BYTES) return [{ rule: "hidden-code", file, why: `is text over ${MAX_TEXT_BYTES / 1024 / 1024}MB, too big to check` }];
-    return checkText(file, readFileSync(path, utf16 ? "utf16le" : "utf-8"));
+    const text = readFileSync(path, encoding);
+    // All of it: a few lines of text in front mustn't hide a binary.
+    if (!isBinary(text)) return checkText(file, text);
   }
   if (isAsset(start, file)) {
     // A script can start like a GIF and still run. Only the code pattern counts: photos hold base64 thumbnails.
@@ -258,7 +291,7 @@ function checkFile(path: string, file: string, size: number): Finding[] {
     return onLines("hidden-code", file, "looks like media, but unpacks encoded text and runs it", lines, decodesAndRuns(text, lines));
   }
   // One zero byte in a comment doesn't stop Node from running a script, so it mustn't stop the check.
-  const found = size > MAX_TEXT_BYTES ? [] : checkText(file, readFileSync(path, "utf-8"));
+  const found = size > MAX_TEXT_BYTES ? [] : checkText(file, readFileSync(path, encoding));
   if (found.length) return found;
   const archive = ARCHIVE_MAGIC.test(magicOf(start));
   return [{ rule: "unknown-binary", file, why: archive ? "is an archive, and the files in it weren't checked" : "is a binary file of an unknown kind, which can hold code" }];
@@ -267,28 +300,40 @@ function checkFile(path: string, file: string, size: number): Finding[] {
 /**
  * Looks for the signs of a malicious skill. It reads files and runs nothing. A finding is a reason to
  * look, not proof, and no findings doesn't mean safe: it knows the tricks above and no others.
- * Links are followed, because copySkill copies what they point to.
+ * Links are followed, because copySkill copies what they point to. It stops at `limits`: a link can point to a whole disk.
  */
-export function auditSkill(dir: string): Finding[] {
+export function auditSkill(dir: string, limits = LIMITS): Finding[] {
   const found: Finding[] = [];
   const seen = new Set<string>();
+  let files = 0;
+  let bytes = 0;
+  const isFull = () => files > limits.files || bytes > limits.bytes;
   const walk = (path: string) => {
+    if (isFull()) return;
     const file = relative(dir, path).split(sep).join("/") || ".";
     try {
       const st = statSync(path, { throwIfNoEntry: false });
       if (!st) return; // a link to nothing
+      files++; // folders and devices too: a disk has many
+      if (st.isFile()) bytes += st.size;
+      if (isFull()) {
+        found.push({ rule: "unreadable", file, why: "is where the check stopped: the skill is too big, and the rest of it wasn't checked" });
+        return;
+      }
       if (!st.isDirectory()) {
         if (st.isFile()) found.push(...checkFile(path, file, st.size));
         return;
       }
       const real = realpathSync(path);
-      if (seen.has(real)) return;
-      seen.add(real);
-      if (basename(path) === "node_modules" && path !== dir) {
+      // Before the check for a folder it has seen: a link that is read first mustn't hide the packages.
+      if (path !== dir && (isNodeModules(basename(path)) || isNodeModules(basename(real)))) {
         const names = readdirSync(path).filter((n) => !n.startsWith("."));
         found.push({ rule: "bundled-packages", file, why: "ships its own copy of packages, where code is easy to hide", excerpt: truncate(names.join(", "), EXCERPT_CHARS) });
-        return;
+        // Under another name, a copy and the hash do hold it, so it's read like the rest.
+        if (isNodeModules(basename(path))) return;
       }
+      if (seen.has(real)) return;
+      seen.add(real);
       // Git makes a .git folder itself and never delivers one. A file with that name is not Git's.
       for (const entry of readdirSync(path, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
         if (entry.name !== ".git" || !entry.isDirectory()) walk(join(path, entry.name));
@@ -313,13 +358,14 @@ export function auditAll(targets: AuditTarget[]): Pick<AuditJson, "checked" | "s
     const real = realpathOrNull(t.path) ?? t.path;
     if (seen.has(real)) continue; // a link and its target are one copy
     seen.add(real);
+    const findings = auditSkill(t.path);
+    // The hash reads every file too, so it would fail, or take too long, where the check did.
     let content = real;
     try {
-      content = treeHash(t.path) ?? real;
+      if (!findings.some((f) => f.rule === "unreadable")) content = treeHash(t.path) ?? real;
     } catch {
-      // a file that can't be read, which is a finding below
+      // a file that changed since the check: it counts as a copy of its own
     }
-    const findings = auditSkill(t.path);
     // The findings are in the key: node_modules isn't in the hash.
     const key = JSON.stringify([t.name, content, findings]);
     const row: AuditRow = rows.get(key) ?? { name: t.name, where: [], source: undefined, paths: [], findings };

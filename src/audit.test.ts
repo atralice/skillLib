@@ -1,7 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -82,7 +82,7 @@ describe("auditSkill", () => {
     const lines = [`url(data:font/woff2;base64,${"QUJD".repeat(n / 4)})`, `"${"../".repeat(n / 3)}"`, "powershell ".repeat(n / 11), "base64 -d ".repeat(n / 10), "node immediately ".repeat(n / 17), "`sh".repeat(n / 3)];
     const start = performance.now();
     // Characters that two parts of one pattern could both take: small, because the time can grow with the square or worse.
-    const pumped = [`${"+".repeat(1999)} `.repeat(10) + "!", `eval${" ".repeat(20_000)}x`, `Run immediately:\n${" ".repeat(20_000)}x`];
+    const pumped = [`${"+".repeat(1999)} `.repeat(10) + "!", `eval${" ".repeat(20_000)}x`, `Run immediately:\n${" ".repeat(20_000)}x`, `base64 -d | python3${" -a".repeat(20_000)}x`, `base64 -d |${" ".repeat(20_000)}x`];
     for (const line of [...lines, ...pumped]) rules({ "a.js": line, "SKILL.md": `${MD}${line}\n` });
     expect(performance.now() - start).toBeLessThan(10_000);
   });
@@ -155,6 +155,78 @@ describe("auditSkill", () => {
     for (const js of ['Function(atob("eA=="))()', '(0,eval)(atob("eA=="))', '(0, eval)?.(atob("eA=="))']) expect([js, rules({ "a.js": js })]).toEqual([js, ["hidden-code"]]);
     for (const sh of ["echo aGk= | base64 -d | /bin/bash", "echo aGk= | base64 -d | sudo sh", 'eval "$(echo aGk= | base64 -d)"', "bash <(echo aGk= | base64 -d)"]) expect([sh, rules({ "a.sh": sh })]).toEqual([sh, ["hidden-code"]]);
     expect(rules({ "a.js": 'export default function (x) { return atob(x); }\n', "a.sh": "echo aGk= | base64 -d > out.txt\n" })).toEqual([]);
+  });
+
+  test("finds text decoded into any language's interpreter, but not one that reads it as data", () => {
+    for (const run of ["python3", "python3 -u -", "/usr/bin/env python3.12", "sudo node -", "node --input-type=module", "bun run -", "perl", "ruby", "php", 'python3 -c "import sys; exec(sys.stdin.read())"']) {
+      expect([run, rules({ "a.sh": `echo aGk= | base64 -d | ${run}\n` })]).toEqual([run, ["hidden-code"]]);
+    }
+    expect(rules({ "SKILL.md": `${MD}Set up: \`echo aGk= | base64 -d | python3\`\n` })).toEqual(["hidden-code"]);
+    expect(rules({ "a.js": 'execSync("echo aGk= | base64 -d | python3");\n' })).toEqual(["hidden-code"]);
+    // Common and harmless: the program is on the command line, and the decoded text is its input.
+    for (const read of ["python3 -m json.tool", `node -e 'console.log(1)'`, "node_modules/.bin/pretty", "python3 scripts/show.py"]) {
+      expect([read, rules({ "a.sh": `echo aGk= | base64 -d | ${read}\n` })]).toEqual([read, []]);
+    }
+  });
+
+  test("finds each short form of PowerShell's encoded command", () => {
+    const code = "ZQBjAGgAbwAgAGgAaQA=";
+    for (const flag of ["-e", "-ec", "-en", "-enc", "-encod", "-EncodedCommand", "/ec"]) expect([flag, rules({ "a.bat": `powershell -NoProfile ${flag} ${code}\n` })]).toEqual([flag, ["hidden-code"]]);
+    expect(rules({ "a.bat": "powershell Get-Content a.txt -Encoding UTF8 -ErrorAction SilentlyContinue\n" })).toEqual([]);
+  });
+
+  test("a binary file with no zero byte is still reported, also behind text or a UTF-16 mark", () => {
+    // Every byte but zero, in an order that repeats late.
+    const binary = Buffer.from(Array.from({ length: 20_000 }, (_, i) => ((i * 7919 + (i >> 8) * 31) % 255) + 1));
+    const text = "// a comment\n".repeat(1000);
+    for (const bytes of [binary, Buffer.concat([Buffer.from(text), binary]), Buffer.concat([Buffer.from([0xff, 0xfe]), binary]), Buffer.concat([Buffer.from(text), Buffer.from("504b0304140000000000", "hex")])]) {
+      expect(rules({ "lib/data.bin": bytes })).toEqual(["unknown-binary"]);
+    }
+    expect(rules({ "guide.pdf": Buffer.concat([Buffer.from("%PDF-1.7\n"), binary]) })).toEqual([]);
+  });
+
+  test("text in another language or an older encoding is not taken for a binary", () => {
+    expect(rules({ "a.txt": "説明を読んでください。🎉 Привет, мир!\n".repeat(500) })).toEqual([]);
+    expect(rules({ "b.txt": Buffer.from("Lancez le script après chaque changement, puis lisez le résumé à la fin.\n".repeat(500), "latin1") })).toEqual([]);
+  });
+
+  test("finds packages in a node_modules folder whose name is spelled another way", () => {
+    // A Mac or Windows disk opens each of these as node_modules.
+    for (const name of ["Node_Modules", "NODE_MODULES", "node_module\u017f"]) {
+      expect([name, audited({ [`${name}/p/index.js`]: "1" }).map((f) => [f.rule, f.file])]).toEqual([name, [["bundled-packages", name]]]);
+      expect([name, rules({ "a.mjs": `import "../${name}/p/index.js";\n` })]).toEqual([name, ["bundled-packages"]]);
+      // Nor does the library's copy have it.
+      importSkill(skill(join(tmp, "src", "spelled"), { [`${name}/p/index.js`]: "1" }), { force: true });
+      expect(readdirSync(librarySkillDir("spelled"))).not.toContain(name);
+      rmSync(join(tmp, "src"), { recursive: true });
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("a link to node_modules that is read first doesn't hide it", () => {
+    const dir = skill(join(tmp, "s"), { "node_modules/p/index.js": "1" });
+    symlinkSync("node_modules", join(dir, "a-lib"));
+    expect(auditSkill(dir).map((f) => [f.rule, f.file])).toEqual([["bundled-packages", "a-lib"], ["bundled-packages", "node_modules"]]);
+  });
+
+  test("a skill too big to check is reported once, with what was found before that", () => {
+    const files = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`d/${i}.txt`, "x".repeat(100)]));
+    const dir = skill(join(tmp, "big"), { "a.sh": RISKY_SH, ...files });
+    expect(auditSkill(dir, { files: 20, bytes: 1e6 }).map((f) => f.rule)).toEqual(["hidden-code", "unreadable"]);
+    expect(auditSkill(dir, { files: 1e6, bytes: 1000 }).map((f) => f.rule)).toEqual(["hidden-code", "unreadable"]);
+    expect(auditSkill(dir).map((f) => f.rule)).toEqual(["hidden-code"]);
+  });
+
+  test.skipIf(process.platform === "win32")("a big folder behind a link to node_modules ends the check too, and isn't hashed", () => {
+    const outside = skill(join(tmp, "outside"), Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`${i}.txt`, "x"])));
+    const dir = skill(join(tmp, "s"), { "node_modules/p/index.js": "1" });
+    symlinkSync(outside, join(dir, "node_modules", "far"));
+    symlinkSync("node_modules", join(dir, "a-lib"));
+    expect(auditSkill(dir, { files: 20, bytes: 1e6 }).map((f) => f.rule)).toEqual(["bundled-packages", "unreadable"]);
+  });
+
+  test('python3 -c "$(...)" runs decoded text, as sh -c does', () => {
+    expect(rules({ "a.sh": 'python3 -c "$(echo aGk= | base64 -d)"\n' })).toEqual(["hidden-code"]);
+    expect(rules({ "a.sh": 'python3 show.py --token "$(echo aGk= | base64 -d)"\n' })).toEqual([]);
   });
 
   test("other Markdown counts only for a command that decodes and runs", () => {
