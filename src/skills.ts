@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { cpSync, existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, type Stats } from "node:fs";
-import { basename, join, relative, sep } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { parse as parseYaml } from "yaml";
 
 const IGNORED = new Set([".DS_Store", ".git"]);
@@ -16,13 +16,21 @@ const isLeftOut = (name: string) => IGNORED.has(name) || isNodeModules(name);
 
 export type SkillInfo = { name: string; description: string };
 
+/** The text of a file, or null: for a folder, a device or a pipe (whose read can last forever), and one it may not read. */
+export function readIfFile(path: string): string | null {
+  try {
+    return statSync(path).isFile() ? readFileSync(path, "utf-8") : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Name and description from SKILL.md frontmatter, falling back to the folder name. */
 export function readSkillInfo(dir: string): SkillInfo {
-  const skillMd = join(dir, "SKILL.md");
   const fallback = { name: basename(dir), description: "" };
-  if (!existsSync(skillMd)) return fallback;
+  const text = readIfFile(join(dir, "SKILL.md"));
   // A byte-order mark (Notepad) before the frontmatter isn't content.
-  const match = readFileSync(skillMd, "utf-8").replace(/^\uFEFF/, "").match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const match = text?.replace(/^\uFEFF/, "").match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!match) return fallback;
   try {
     const fm = parseYaml(match[1]!) as { name?: unknown; description?: unknown } | null;
@@ -41,22 +49,35 @@ export function isSkillDir(dir: string): boolean {
   return existsSync(join(dir, "SKILL.md"));
 }
 
-/** Not a link to nothing, which would fail the whole skill, nor a device or a pipe, whose read can last forever. */
-const hasContent = (st: Stats | undefined): st is Stats => st !== undefined && (st.isFile() || st.isDirectory());
+type Entry = { path: string; kind: "folder" } | { path: string; kind: "file" } | { path: string; kind: "link"; to: string };
 
-function listFiles(dir: string, seen = new Set<string>()): string[] {
-  // A folder reached twice (a link back up, `self -> .`) is read once: no loop.
+/**
+ * What is in a skill, links followed: the hash and the copy both go by this, so they agree. Each folder is read once.
+ * A second link to it stays a link: read again, a few links that double at each level would fill the disk.
+ * Left out: a link to a folder it is in (`self -> .`), which has no end. A link to nothing. A device or a pipe,
+ * whose read can last forever.
+ */
+function entriesOf(dir: string, seen = new Map<string, string>()): Entry[] {
   const real = realpathSync(dir);
-  if (seen.has(real)) return [];
-  seen.add(real);
+  seen.set(real, dir);
+  // Sorted: which of two links is read first must not depend on the disk.
   return readdirSync(dir)
-    .filter((entry) => !isLeftOut(entry))
-    .flatMap((entry) => {
-      const full = join(dir, entry);
-      const st = statSync(full, { throwIfNoEntry: false });
-      return !hasContent(st) ? [] : st.isDirectory() ? listFiles(full, seen) : [full];
+    .filter((name) => !isLeftOut(name))
+    .sort()
+    .flatMap((name): Entry[] => {
+      const path = join(dir, name);
+      const st = statSync(path, { throwIfNoEntry: false });
+      if (st?.isFile()) return [{ path, kind: "file" }];
+      if (!st?.isDirectory()) return [];
+      const target = realpathSync(path);
+      const first = seen.get(target);
+      if (isInside(real, target) || (first && isInside(path, first))) return [];
+      return first ? [{ path, kind: "link", to: first }] : [{ path, kind: "folder" }, ...entriesOf(path, seen)];
     });
 }
+
+/** Whether `path` is `dir` or in it. */
+export const isInside = (path: string, dir: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
 
 /**
  * Content hash of a skill folder: covers every file's path and bytes, so it
@@ -65,29 +86,35 @@ function listFiles(dir: string, seen = new Set<string>()): string[] {
 export function treeHash(dir: string): string | null {
   if (!isDir(dir)) return null;
   const hash = createHash("sha256");
-  const files = listFiles(dir)
-    .map((f) => ({ path: relative(dir, f).split(sep).join("/"), full: f }))
+  const inDir = (path: string) => relative(dir, path).split(sep).join("/");
+  const entries = entriesOf(dir)
+    .filter((e) => e.kind !== "folder")
+    .map((e) => ({ path: inDir(e.path), link: e.kind === "link" ? `link to ${inDir(e.to)}` : null, full: e.path }))
     // A fixed locale: hashes are shared in skilllib.json, so they mustn't depend on the machine's language.
     .sort((a, b) => a.path.localeCompare(b.path, "en"));
-  for (const file of files) {
-    hash.update(file.path).update("\0").update(createHash("sha256").update(readFileSync(file.full)).digest("hex")).update("\n");
+  for (const e of entries) {
+    hash.update(e.path).update("\0").update(createHash("sha256").update(e.link ?? readFileSync(e.full)).digest("hex")).update("\n");
   }
   return hash.digest("hex").slice(0, 16);
 }
 
 /**
- * Replaces `to` with a real copy of `from`. Symlinks are followed so the copy
+ * Replaces `to` with a real copy of `from`. Links out of it are followed so the copy
  * never points back at the original: many global skills are symlinks into
  * ~/.agents/skills, and editing a copy must not edit the source.
  */
 export function copySkill(from: string, to: string) {
-  // Resolve first: if `from` is gone, this throws before `to` is deleted.
+  // Read first: if `from` is gone, this throws before `to` is deleted.
   const source = realpathSync(from);
+  const entries = entriesOf(source);
   rmSync(to, { recursive: true, force: true });
-  // What has no content is left out, as in the hash.
-  // A link back to the skill or above it (`self -> .`) would copy forever: it's left out.
-  const loops = (src: string) => src !== source && ((r) => r === source || source.startsWith(r + sep))(realpathSync(src));
-  cpSync(source, to, { recursive: true, dereference: true, filter: (src) => !isLeftOut(basename(src)) && hasContent(statSync(src, { throwIfNoEntry: false })) && !loops(src) });
+  mkdirSync(to, { recursive: true });
+  const dest = (path: string) => join(to, relative(source, path));
+  for (const e of entries) {
+    if (e.kind === "folder") mkdirSync(dest(e.path));
+    else if (e.kind === "file") copyFileSync(e.path, dest(e.path));
+    else symlinkSync(relative(dirname(e.path), e.to), dest(e.path), "dir");
+  }
 }
 
 /** A folder (not a file someone left where a skills folder goes). */

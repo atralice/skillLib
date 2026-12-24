@@ -1,7 +1,7 @@
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
@@ -467,6 +467,37 @@ describe("audit", () => {
     expect(r.skills.map((s) => s.name)).toEqual(["build", "hidden"]);
   });
 
+  test.skipIf(process.platform === "win32")("a pipe in place of a file never makes a command wait, wherever the skill is", () => {
+    // A pipe, because a read of it waits forever. In a process of its own, so a wait fails this test and not the whole run.
+    const run = (...args: string[]) => {
+      const r = spawnSync(process.execPath, [CLI, ...args, "--json"], { cwd: repo, encoding: "utf-8", timeout: 8000, stdio: ["ignore", "pipe", "pipe"] });
+      return [args[0], r.signal, r.stdout ? (JSON.parse(r.stdout) as AuditJson).skills?.map((s) => [s.name, s.findings[0]?.rule]) : null];
+    };
+    const pipe = (dir: string, file: string) => {
+      mkdirSync(dir, { recursive: true });
+      rmSync(join(dir, file), { force: true });
+      execFileSync("mkfifo", [join(dir, file)]);
+    };
+    pipe(skill(join(tmp, ".claude", "skills", "in-data")), "data");
+    pipe(join(tmp, ".claude", "skills", "in-md"), "SKILL.md");
+    pipe(skill(join(tmp, ".claude", "skills", "posing"), { [OWN_SKILL_MARKER]: "" }), "SKILL.md");
+    expect(run("audit")).toEqual(["audit", null, [["in-data", "unreadable"], ["in-md", "unreadable"], ["posing", "unreadable"]]]);
+    expect(run("status")[1]).toBeNull();
+  }, 30_000);
+
+  test("a SKILL.md that is a folder is reported, hides no other skill, and gets into the library by no way", () => {
+    const odd = join(tmp, "src", "odd");
+    mkdirSync(join(odd, "SKILL.md"), { recursive: true });
+    expect((cli("install", odd).data as InstallJson)[0]).toMatchObject({ status: "skipped", findings: [{ rule: "unreadable", file: "SKILL.md" }] });
+    expect(cli("install", odd, "--allow-risky").code).toBe(1);
+    expect(cli("import", odd)).toMatchObject({ code: 1, data: [{ status: "no SKILL.md" }] });
+    expect(() => importSkill(odd)).toThrow("SKILL.md");
+    expect(existsSync(librarySkillDir("odd"))).toBe(false);
+    mkdirSync(join(tmp, ".claude", "skills", "odd", "SKILL.md"), { recursive: true });
+    skill(join(tmp, ".claude", "skills", "risky"), { "a.sh": RISKY_SH });
+    expect(audit().skills.map((s) => s.name).sort()).toEqual(["odd", "risky"]);
+  });
+
   test.skipIf(process.platform === "win32")("a path follows links to skills, and links that loop end", () => {
     const real = skill(join(tmp, ".agents", "skills", "linked"), campaign);
     const folder = join(tmp, "folder");
@@ -509,7 +540,7 @@ describe("audit", () => {
     mkdirSync(join(clone, "posing", "SKILL.md"), { recursive: true });
     writeFileSync(join(clone, "posing", OWN_SKILL_MARKER), "");
     const r = audit(clone);
-    expect([r.checked, r.skills.map((s) => s.name)]).toEqual([2, ["risky"]]);
+    expect([r.checked, r.skills.map((s) => s.name)]).toEqual([2, ["risky", "posing"]]);
   });
 
   test("checks the skills of Cursor's plugins, with a broken link next to them", () => {
@@ -544,5 +575,50 @@ describe("audit", () => {
     expect(audit().skills).toEqual([]);
     writeFileSync(join(own, "extra.sh"), RISKY_SH);
     expect(audit().skills.map((s) => s.name)).toEqual(["skilllib"]);
+  });
+});
+
+describe.skipIf(process.platform === "win32")("a skill with links to its own folders", () => {
+  /** Imports it twice: the second time must find what the first one copied. */
+  const importTwice = (dir: string) => [importSkill(dir).status, importSkill(dir).status];
+
+  test("a second link to a folder stays a link in the copy, which has the same hash", () => {
+    const dir = skill(join(tmp, "src", "twice"), { "a/f.txt": "f" });
+    symlinkSync("a", join(dir, "z"));
+    expect(importTwice(dir)).toEqual(["added", "unchanged"]);
+    const copy = librarySkillDir("twice");
+    expect(readFileSync(join(copy, "z", "f.txt"), "utf-8")).toBe("f");
+    // To the copy's own folder, never back to the original.
+    expect(realpathSync(join(copy, "z"))).toBe(realpathSync(join(copy, "a")));
+    expect(treeHash(copy)).toBe(treeHash(dir));
+  });
+
+  test("a loop is left out, and the copy ends", () => {
+    const dir = skill(join(tmp, "src", "loop"), { "a/b/f.txt": "f" });
+    symlinkSync("..", join(dir, "a", "b", "up"));
+    symlinkSync("../..", join(dir, "a", "above"));
+    expect(auditSkill(dir)).toEqual([]);
+    expect(importTwice(dir)).toEqual(["added", "unchanged"]);
+    expect(readdirSync(join(librarySkillDir("loop"), "a")).concat(readdirSync(join(librarySkillDir("loop"), "a", "b")))).toEqual(["b", "f.txt"]);
+  });
+
+  test("links that double at each level don't fill the disk", () => {
+    const dir = skill(join(tmp, "src", "bomb"));
+    for (let i = 0; i < 25; i++) {
+      skill(join(dir, `d${i}`), { "f.txt": String(i) });
+      for (const link of ["x", "y"]) symlinkSync(`../d${i + 1}`, join(dir, `d${i}`, link));
+    }
+    const start = performance.now();
+    expect(importTwice(dir)).toEqual(["added", "unchanged"]);
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
+  test("an empty folder and a file's permission to run are copied", () => {
+    const dir = skill(join(tmp, "src", "modes"), { "run.sh": "#!/bin/sh\n" });
+    chmodSync(join(dir, "run.sh"), 0o755);
+    mkdirSync(join(dir, "out"));
+    importSkill(dir);
+    expect(existsSync(join(librarySkillDir("modes"), "out"))).toBe(true);
+    expect(statSync(join(librarySkillDir("modes"), "run.sh")).mode & 0o111).toBe(0o111);
   });
 });

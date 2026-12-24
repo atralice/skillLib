@@ -3,7 +3,7 @@ import { basename, extname, join, relative, sep } from "node:path";
 import { plural, printable, truncate } from "./output.js";
 import type { AuditJson } from "./json.js";
 import { realpathOrNull } from "./paths.js";
-import { isDir, isNodeModules, isSkillDir, skillDirsIn, treeHash } from "./skills.js";
+import { isDir, isInside, isNodeModules, isSkillDir, skillDirsIn, treeHash } from "./skills.js";
 
 /**
  * - bundled-packages: a node_modules folder in the skill, or a script that loads code from one
@@ -331,6 +331,7 @@ function checkFile(path: string, file: string, size: number): Finding[] {
 export function auditSkill(dir: string, limits = LIMITS): Finding[] {
   const found: Finding[] = [];
   const seen = new Set<string>();
+  const root = realpathOrNull(dir) ?? dir;
   let files = 0;
   let bytes = 0;
   const isFull = () => files > limits.files || bytes > limits.bytes;
@@ -353,6 +354,7 @@ export function auditSkill(dir: string, limits = LIMITS): Finding[] {
         return;
       }
       const real = realpathSync(path);
+      if (path !== dir && isInside(root, real)) return; // a link back up: a copy leaves it out
       // Before the check for a folder it has seen: a link that is read first mustn't hide the packages.
       if (path !== dir && (isNodeModules(basename(path)) || isNodeModules(basename(real)))) {
         const names = readdirSync(path).filter((n) => !n.startsWith("."));
@@ -371,6 +373,7 @@ export function auditSkill(dir: string, limits = LIMITS): Finding[] {
     }
   };
   walk(dir);
+  if (isDir(join(dir, "SKILL.md"))) found.push({ rule: "unreadable", file: "SKILL.md", why: "is a folder, not a file" });
   // A skill must not be able to erase its own warning from the terminal.
   return found.map((f) => ({ ...f, file: printable(f.file), why: printable(f.why), excerpt: f.excerpt && printable(f.excerpt) }));
 }
