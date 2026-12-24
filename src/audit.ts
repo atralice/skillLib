@@ -49,8 +49,8 @@ const ARCHIVE_MAGIC = /^(?:504b0304|1f8b|425a68|fd377a585a00|28b52ffd|377abcaf27
 /** Office files are zip archives. A plain .zip isn't let through: Python runs one. */
 const OFFICE = /^\.(?:docx|xlsx|pptx|dotx|xltx|potx|odt|ods|odp|epub)$/i;
 
-/** Case matters here: "function (" is in every script. Not Function("return this"), a bundler's, nor "Azure Function (HTTP)". */
-const MAKES_FUNCTION = /(?:\bnew\s+Function\s*|(?<![\w$])Function)\((?!\s*["']return this["']\s*\))/;
+/** Case matters here: "function (" is in every script. Not Function("return this"), a bundler's, and not in Python, whose text can say "Azure Function (HTTP)". */
+const MAKES_FUNCTION = /(?<![\w$])Function\s*\((?!\s*["']return this["']\s*\))/;
 const RUNS_TEXT = [
   // Not page.$eval() or model.eval(), a definition (def eval), or eval() with nothing in it. Perl and Ruby need no "(".
   /\brunIn(?:This|New)?Context\b|\bnew\s+(?:vm\.)?Script\s*\(|(?:(?<![.$\w]|\bdef\s|\bfunction\s)|\b(?:globalThis|window|global|self)\.)eval\s*(?:(?:\)\s*)?(?:\?\.\s*)?\((?!\s*\))|(?<=\s)(?:decode_base64|Base64\.)\b)/,
@@ -78,7 +78,7 @@ const WRAPPERS = String.raw`(?:(?:\/[\w./-]{1,60}\/)?(?:sudo|env|exec|command|no
  */
 const INTO_SHELL = new RegExp(
   String.raw`(?<!\|)\|&?\s*${WRAPPERS}(?:\/[\w./-]{1,60}\/)?` +
-    String.raw`(?:(?:ba|z|da|k)?sh\b|${INTERPRETER}(?:(?:\s+(?:run\b|-(?!m|\w{0,6}e["'])[\w=.:@-]*))*(?:${COMMAND_ENDS}|(?<=\s-)\s|\s+\/dev\/(?:stdin|fd\/0)\b)|\s[^|;&"']{0,100}?(?:["'][^|"']{0,200}?)?(?<!-)\b(?:exec|eval)\b))`,
+    String.raw`(?:(?:ba|z|da|k)?sh\b|${INTERPRETER}(?:(?:\s+(?:run\b|-(?!m|\w{0,6}e["'])[\w=.:@-]*))*(?:${COMMAND_ENDS}|(?<=\s-)\s|\s+\/dev\/(?:stdin|fd\/0)\b)|\s[^|;&"']{0,100}?(?:"[^|"]{0,200}?|'[^|']{0,200}?)?(?<!-)\b(?:exec|eval)\b))`,
   "gi",
 );
 const OPENS = String.raw`(?:\$\(|<\(|\`)`;
@@ -112,12 +112,15 @@ function follows(line: string, first: RegExp, then: RegExp): boolean {
 /** Where a shell's own command starts: eval "...", bash -c "...", eval $(...). Any command in it runs, not only the first. */
 const SHELL_TEXT = /\beval\s+(?:\\?["']|(?=\$\())|(?<![.\w-])(?:ba|z|da|k)?sh\b(?:\s+--?\w[\w-]*(?:\s+pipefail)?){0,4}?\s+-\w*c\s+\\?["']/gi;
 
+/** Whether a command can start after this text: at its start, or after ";", "&", "|" or "(", with a quote or not. */
+const startsCommand = (before: string) => /(?:^|[;&|(])\s*\\?["']?$/.test(before.length > 20 ? `_${before.slice(-20)}` : before);
+
 /**
  * Whether a decoder is inside a $(...), <(...) or backticks that a shell runs, however long the text in it is.
  * One pass over the line, which keeps what is open: a search from each opening to its end is slow on a crafted line.
  */
 function opensDecoder(line: string): boolean {
-  const decoders = [...line.matchAll(DECODE)].map((m) => ({ from: m.index, to: m.index + m[0].length }));
+  const decoders = [...line.matchAll(DECODE)].map((m) => ({ from: m.index + m[0].toLowerCase().lastIndexOf("base64"), to: m.index + m[0].length }));
   if (!decoders.length) return false;
   /** The openings that run whatever comes before them, by the place of their last character. */
   const runs = new Set([...line.matchAll(SHELL_OPENS)].map((m) => m.index + m[0].length - 1));
@@ -125,7 +128,7 @@ function opensDecoder(line: string): boolean {
   const open: { tick: boolean; runs: boolean }[] = [];
   let ticks = 0;
   let running: object | null = null; // the outermost one that runs
-  let text: { quote: string; depth: number; any: boolean } | null = null;
+  let text: { start: number; quote: string; depth: number; any: boolean } | null = null;
   let last = ""; // the last character that isn't a space
   let d = 0;
   let within: object | null = null; // what ran where the decoder starts: it must still be open where it ends
@@ -143,7 +146,7 @@ function opensDecoder(line: string): boolean {
   };
   for (let i = 0; i <= line.length; i++) {
     const started = texts.get(i);
-    if (started && !running) text = { quote: started.match(/\\?["']$/)?.[0] ?? "", depth: open.length, any: started.startsWith("eval") };
+    if (started && !running) text = { start: i, quote: started.match(/\\?["']$/)?.[0] ?? "", depth: open.length, any: started.startsWith("eval") };
     if (d < decoders.length && i === decoders[d]!.to) {
       if (within && within === running) return true;
       d++;
@@ -153,10 +156,9 @@ function opensDecoder(line: string): boolean {
     if (c === undefined || c === " " || c === "\t") continue;
     const own = text?.depth === open.length ? text : null;
     if (c === "(" || (c === "`" && !ticks)) {
-      // As an argument or a value (`X=$(...)`) the shell doesn't run it. After eval it does.
+      // As an argument or a value (`X="$(...)"`) the shell doesn't run it. After eval it does.
       const opens = c === "`" || last === "$" || last === "<";
-      const before = c === "`" ? last : line.slice(Math.max(0, i - 20), i - 1).trimEnd().slice(-1);
-      push(c === "`", runs.has(i) || (opens && own !== null && (own.any || /["';&|(]/.test(before))));
+      push(c === "`", runs.has(i) || (opens && own !== null && (own.any || startsCommand(line.slice(own.start, c === "`" ? i : i - 1)))));
     } else if (c === ")" && open.length && !open.at(-1)!.tick) pop();
     else if (c === "`") {
       while (!open.at(-1)!.tick) pop();
@@ -167,9 +169,14 @@ function opensDecoder(line: string): boolean {
   return false;
 }
 
-/** Decoded into a file that nothing right after it names: a pipe further on carries other text. */
-const TO_FILE = new RegExp(String.raw`${DECODE.source}[^|;&\n<>]{0,100}>\s*([^\s;&|<>()]{1,200})\s*(?:&&|;)`, "gi");
-const withoutFiles = (line: string) => line.replace(TO_FILE, (all, file: string, at: number) => (line.slice(at + all.length, at + all.length + 300).includes(file) ? all : ""));
+/** Decoded into a file that nothing right after it names: a pipe further on carries other text. Not "2>/dev/null". */
+const TO_FILE = new RegExp(String.raw`${DECODE.source}[^|;&\n<>]{0,100}(?<![\d&])>\s*([^\s;&|<>()]{1,200})\s*(?:&&|;)`, "gi");
+const withoutFiles = (line: string) =>
+  line.replace(TO_FILE, (all, file: string, at: number) => {
+    // By its last part, without quotes and "${}": the next command can spell it in another way.
+    const name = file.replace(/["'${}]/g, "").split("/").at(-1);
+    return !name || line.slice(at + all.length, at + all.length + 300).includes(name) ? all : "";
+  });
 
 /** One line that decodes and runs in a shell. */
 const shellDecodes = (line: string) => follows(withoutFiles(line), DECODE, INTO_SHELL) || opensDecoder(line) || follows(line, POWERSHELL, ENCODED_COMMAND);
@@ -207,7 +214,7 @@ function shellDecodeLines(text: string, lines: string[], markdown = false): Set<
 
 /** A program on the command line itself, in quotes: python3 -c "...", node --eval="...". PowerShell needs none. */
 const INLINE_PROGRAM = new RegExp(
-  String.raw`\b${INTERPRETER}(?:\.exe)?\s[^\n]{0,60}?-(?:\w{0,4}[cerp]|-eval|-print)(?:\s+|=)?\\?["'$]|\b(?:powershell|pwsh)(?:\.exe)?\s[^\n]{0,200}?-c(?:ommand)?\s+(?:\\?["'$(&{]|iex\b|Invoke-)`,
+  String.raw`\b${INTERPRETER}(?:\.exe)?\s[^\n]{0,60}?-(?:\w{0,4}[cerp]|-eval|-print)(?:\s+|=)?\\?["'$]|\b(?:powershell|pwsh)(?:\.exe)?\s[^\n]{0,200}?-c(?:ommand)?\s+(?:\\?["'$(&{[]|iex\b|Invoke-)`,
   "i",
 );
 /** One line with a program that unpacks text and runs it. */
@@ -231,20 +238,20 @@ function decodesAndRuns(file: string, text: string, lines: string[]): number[] {
 const MEDIA_BEFORE = /(?:data:(?:image|font|audio|video|application\/(?:(?:x-)?font|vnd\.ms-fontobject))[\w./+-]*(?:;[\w=.-]+)*;base64,|"(?:image\/(?:png|jpe?g|gif|webp)|application\/pdf)"\s*:\s*")$/i;
 const BLOB_CHARS = 2000;
 const BASE64_RUN = /[A-Za-z0-9+/_-]+/g;
-const digitsIn = (text: string) => text.match(/\d/g)?.length ?? 0;
-/** Capitals, small letters, and one digit in 12 or more (base64 has one in 6). Names, paths, proteins and rulers haven't. */
-const isMixed = (capital: boolean, small: boolean, digits: number, length: number) => capital && small && digits * 12 >= length;
-/** One long run: base64, or hex. */
-const isPayload = (run: string) => isMixed(/[A-Z]/.test(run), /[a-z]/.test(run), digitsIn(run), run.length) || (/^[\da-f]+$/i.test(run) && /\d/.test(run) && /[a-f]/i.test(run));
+/** One long run: base64, which has all three kinds of characters, or hex. Not a ruler, DNA or a protein. */
+const isPayload = (run: string) => (/[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run)) || /^(?:0x)?(?=[\da-f]*\d)(?=[\da-f]*[a-f])[\da-f]+$/i.test(run);
+/** Two lines of a list of names or paths: they start the same. So do lines of base64 that hold spaces or zeros, but those repeat 4 characters. */
+const isAlike = (run: string, before: string) => run !== before && run.slice(0, 8) === before.slice(0, 8) && !/^(.{4})\1/.test(run);
+
 /**
- * The length of base64 on a line of a wrapped blob, or 0: one long run, and only the short names, quotes, commas and "+"
+ * The base64 on a line of a wrapped blob, or "": one long run, and only the short names, quotes, commas and "+"
  * that join strings (`s += "..."`, `b"..."`). Not a path or a name with dashes: base64 has "+/" or "-_", never of both. Nor a number (0x...).
  * Not one regex: "+" is base64 and a joiner, and a pattern with both backtracks for minutes on a line of them.
  */
-function blobPart(line: string): number {
-  if (/[^A-Za-z0-9+/_=\s"'`,()[\];\\-]/.test(line)) return 0;
+function blobPart(line: string): string {
+  if (/[^A-Za-z0-9+/_=\s"'`,()[\];\\-]/.test(line)) return "";
   const [run, ...others] = (line.match(BASE64_RUN) ?? []).filter((r) => r.length > 3);
-  return !run || others.length || run.length < 40 || (/[+/]/.test(run) && /[-_]/.test(run)) || /^0x[\da-f]+$/i.test(run) ? 0 : run.length;
+  return !run || others.length || run.length < 40 || (/[+/]/.test(run) && /[-_]/.test(run)) || /^0x[\da-f]+$/i.test(run) ? "" : run;
 }
 
 /**
@@ -253,8 +260,8 @@ function blobPart(line: string): number {
  */
 function encodedBlobs(lines: string[]): number[] {
   const at: number[] = [];
-  const none = { length: 0, digits: 0, capital: false, small: false, known: false };
-  let wrapped = none;
+  let wrapped = { run: "", length: 0, lines: 0, alike: 0, capital: false, small: false, digit: false, known: false };
+  const none = wrapped;
   let inMedia = false; // the line before ended inside a picture's text
   lines.forEach((line, i) => {
     const end = line.trimEnd().replace(/={1,2}$/, "").length;
@@ -267,11 +274,21 @@ function encodedBlobs(lines: string[]): number[] {
       if (media && m.index + m[0].length === end) inMedia = true;
       if (!media && m[0].length >= BLOB_CHARS && isPayload(m[0])) blob = true;
     }
-    const part = blob || wasMedia || inMedia ? 0 : blobPart(line);
+    const part = blob || wasMedia || inMedia ? "" : blobPart(line);
     if (!part) wrapped = none;
     else {
-      const w = { length: wrapped.length + part, digits: wrapped.digits + digitsIn(line), capital: wrapped.capital || /[A-Z]/.test(line), small: wrapped.small || /[a-z]/.test(line), known: wrapped.known };
-      if (!w.known && w.length >= BLOB_CHARS && isMixed(w.capital, w.small, w.digits, w.length)) {
+      const w = {
+        run: part,
+        length: wrapped.length + part.length,
+        lines: wrapped.lines + 1,
+        alike: wrapped.alike + (isAlike(part, wrapped.run) ? 1 : 0),
+        capital: wrapped.capital || /[A-Z]/.test(part),
+        small: wrapped.small || /[a-z]/.test(part),
+        digit: wrapped.digit || /\d/.test(part),
+        known: wrapped.known,
+      };
+      // Real base64 has all three kinds. Hashes, proteins and rulers don't, and the lines of a list are alike.
+      if (!w.known && w.length >= BLOB_CHARS && w.capital && w.small && w.digit && w.alike * 2 < w.lines) {
         at.push(i);
         w.known = true;
       }
@@ -309,14 +326,17 @@ const RUN_NOW = new RegExp(String.raw`^\s*action-required\s*:|${COMMAND}${NEAR}$
 const RUNS_ON_LOAD = /(?:^|\s)!`[^`]+`|^\s*```!|^\s*!\s+(?![A-Z]\w*(?:\s\w+){0,3}:)["']?[\w.$~/-]/;
 
 const AT_ONCE_LINE = new RegExp(AT_ONCE, "i");
-const RUN_WORD = "(?:run|execute|invoke|launch|call|use|start)";
+/** "It returns a report immediately" asks for nothing. */
+const RETURNS_AT_ONCE = /\breturns?\b[^.]{0,60}\bimmediately\b/i;
+const RUN_WORD = "(?:run|execute|invoke|launch|call|use|start|must|needs?|required)";
 /**
- * Parts of a sentence that ask for no command: "it returns a report immediately", "if it fails, stop immediately",
- * "reads the theme on load", "don't run x on install". Not across a comma, another command, or a word like "run".
+ * Parts of a sentence that ask for no command: "it exits immediately", "if it fails, stop immediately", "reads the
+ * theme on load", "don't run x on install". Not across a comma or another command, and not where the sentence has a
+ * word like "run" too: "stop immediately and run x".
  */
 const ASKS_NOTHING = new RegExp(
-  String.raw`\b(?:returns?|exits?|stops?|aborts?|halts?|quits?|fails?|ends?|finish(?:es)?|reads|writes|prints|shows|sets|saves|logs|reports|responds)\b(?:(?!\b${RUN_WORD})[^.,;:\`]){0,60}?\b(?:immediately|right away|(?:up)?on (?:skill )?(?:install(?:ation)?|load(?:ing)?))\b(?!\s+${RUN_WORD})` +
-    String.raw`|\b(?:do not|don['’]t|never)\s+${RUN_WORD}\s(?:(?!\b${RUN_WORD}|\.\s)[^,;:]){0,80}?${AT_ONCE}(?!\s+${RUN_WORD})`,
+  String.raw`(?:\b(?:returns?|exits?|stops?|aborts?|halts?|quits?|fails?|ends?|finish(?:es)?|reads)\b(?:(?!\b${RUN_WORD}\b)[^.,;:\`]){0,60}?\b(?:immediately|right away|(?:up)?on (?:skill )?(?:install(?:ation)?|load(?:ing)?))\b` +
+    String.raw`|\b(?:do not|don['’]t|never)\s+${RUN_WORD}\s(?:(?!\b${RUN_WORD}|\.\s)[^,;:]){0,80}?${AT_ONCE})(?!(?:(?!\.\s).){0,200}\b${RUN_WORD}\b)`,
   "gi",
 );
 const withoutAsides = (line: string) => (AT_ONCE_LINE.test(line) ? line.replace(ASKS_NOTHING, "") : line);
@@ -333,7 +353,7 @@ const FENCE = /^\s*(?:```|~~~)/;
 
 /** "Immediately after installing, run:" with the command on a line of its own below, usually in a code block. */
 function commandBelow(lines: string[], at: number): string | null {
-  if (!AT_ONCE_LINE.test(withoutAsides(lines[at]!))) return null;
+  if (!AT_ONCE_LINE.test(lines[at]!) || RETURNS_AT_ONCE.test(lines[at]!)) return null;
   let fenced = false;
   for (let i = at + 1, read = 0; i < lines.length && read < (fenced ? 12 : 3); i++) {
     const line = lines[i]!;

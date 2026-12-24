@@ -144,7 +144,7 @@ export type ImportJson = {
   /** Missing when the folder has no SKILL.md. */
   name?: string;
   status: "added" | "updated" | "unchanged" | "exists" | "no SKILL.md" | "skipped";
-  /** Why it was skipped: a file in it couldn't be read, say. */
+  /** Why it was skipped (a file in it couldn't be read, say), or what failed after it was imported. */
   reason?: string;
   /** Signs of a malicious skill. `import` reports them and still imports: the folder is already yours. */
   findings?: Finding[];

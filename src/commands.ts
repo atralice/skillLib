@@ -10,7 +10,7 @@ import {
   restoreBackup,
   importSkill,
   librarySkills,
-  nestedEntries,
+  packageSkillFolders,
   nestedSkills,
   projectStatus,
   projectsUsing,
@@ -905,10 +905,13 @@ export async function check(args: Args) {
 /** The skill folders at a repo's top, in every agent's folder (`keep`: only in these). */
 const topSkillDirs = (root: string, keep: (dir: string) => boolean = () => true) => projectDirsInUse(enabledHarnesses()).filter(keep).flatMap((d) => skillDirsIn(join(root, d)));
 
+/** Every skills folder of a repo, and of its packages. */
+const repoSkillFolders = (root: string) => [...projectDirsInUse(enabledHarnesses()), ...packageSkillFolders(root).map((f) => f.location)].map((d) => join(root, d));
+
 /** The skills in a repo's folders, whoever put them there. By folder, not by pin: a second copy counts too. */
 function repoTargets(root: string): AuditTarget[] {
   const lock = projectSkillsLock(root);
-  return [...topSkillDirs(root, (d) => canOpen(join(root, d))), ...nestedEntries(root).map((n) => n.path)].map((path) => ({ name: basename(path), where: "repo", path, source: lock[basename(path)]?.source }));
+  return repoSkillFolders(root).filter(canOpen).flatMap(skillDirsIn).map((path) => ({ name: basename(path), where: "repo", path, source: lock[basename(path)]?.source }));
 }
 
 /**
@@ -935,8 +938,9 @@ export function audit(args: Args) {
       ...cursorPlugins().flatMap((p) => p.skills.map((path): AuditTarget => ({ name: basename(path), where: "global", path, source: p.id }))),
       ...roots.flatMap(repoTargets),
     );
-    const inRepos = roots.flatMap((root) => projectDirsInUse(enabledHarnesses()).map((d) => join(root, d)));
-    unread.push(...closedIn([libraryDir(), ...globalSkillDirs(), ...inRepos]).filter((dir) => !names.length || names.includes(basename(dir))));
+    const inRepos = roots.flatMap(repoSkillFolders);
+    // A closed skills folder can hold a skill of any name.
+    unread.push(...closedIn([libraryDir(), ...globalSkillDirs(), ...inRepos]).filter((dir) => !names.length || names.includes(basename(dir)) || inRepos.includes(dir)));
     const unknown = names.filter((n) => !targets.some((t) => t.name === n) && !unread.some((dir) => basename(dir) === n));
     if (unknown.length) throw new Error(`no skill named ${unknown.join(", ")} here (a folder needs a path, like ./${unknown[0]})`);
   }

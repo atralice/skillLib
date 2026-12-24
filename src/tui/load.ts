@@ -494,7 +494,7 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
       // Added, but git held a link back where it tracks the folder: ask once to link there, then finish the move.
       // Only for a skill that allowing those links would finish: added everywhere, nothing in the way, no copy git doesn't share.
       const finishable = (mv: (typeof results)[number]) =>
-        !mv.moved && mv.changes.length > 0 && mv.changes.every(([, c]) => c.action !== "skipped" && !c.inTheWay?.length && !c.uncommitted?.length) && mv.changes.some(([, c]) => c.blocked?.length);
+        !mv.moved && !mv.stopped && mv.changes.length > 0 && mv.changes.every(([, c]) => c.action !== "skipped" && !c.inTheWay?.length && !c.uncommitted?.length) && mv.changes.some(([, c]) => c.blocked?.length);
       const held = results.filter(finishable).flatMap((mv) => mv.changes.flatMap(([root, c]) => (c.blocked?.length ? [{ repo: label(root), name: mv.name, blocked: c.blocked }] : [])));
       if (held.length) {
         const ask = allowTracked(held);

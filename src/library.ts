@@ -1256,7 +1256,9 @@ export function importSkill(
   if (existing !== null && !force) return { name, status: "exists", ...risk };
   mkdirSync(libraryDir(), { recursive: true });
   // A new version keeps where the skill first came from (saving a repo's edits doesn't make it "from that repo").
-  const origin = existing !== null && libraryOrigins()[name] ? null : originFor(dir);
+  // Read in any case: when that file is broken, it must stop this before the copy and not after it.
+  const known = libraryOrigins()[name];
+  const origin = existing !== null && known ? null : originFor(dir);
   // What's there now becomes a version first (an edit made in the library itself, say): replacing it loses nothing.
   if (existing !== null) {
     forgetLatest(name); // read the library as it is now, not as this process last saw it
