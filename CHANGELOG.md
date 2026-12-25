@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.17.0](https://github.com/atralice/skillLib/compare/v1.16.1...v1.17.0) (2026-12-25)
+
+
+### Features
+
+* check skills for malware before install, and audit installed ones ([#160](https://github.com/atralice/skillLib/issues/160)) ([8876817](https://github.com/atralice/skillLib/commit/887681718ccb452e5b4ff3d19820d70d2f9c3128))
+
 ## [1.16.1](https://github.com/atralice/skillLib/compare/v1.16.0...v1.16.1) (2026-12-20)
 
 
