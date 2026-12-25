@@ -1264,6 +1264,7 @@ export function importSkill(
     forgetLatest(name); // read the library as it is now, not as this process last saw it
     latestVersion(name);
   }
+  mkdirSync(dirname(versionDir(name, 1)), { recursive: true }); // where versions can't be saved, this too stops before the copy
   copySkill(dir, to);
   if (origin) recordOrigin(name, origin);
   forgetLatest(name);

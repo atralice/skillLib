@@ -938,10 +938,10 @@ export function audit(args: Args) {
       ...cursorPlugins().flatMap((p) => p.skills.map((path): AuditTarget => ({ name: basename(path), where: "global", path, source: p.id }))),
       ...roots.flatMap(repoTargets),
     );
-    const inRepos = roots.flatMap(repoSkillFolders);
-    // A closed skills folder can hold a skill of any name.
-    unread.push(...closedIn([libraryDir(), ...globalSkillDirs(), ...inRepos]).filter((dir) => !names.length || names.includes(basename(dir)) || inRepos.includes(dir)));
-    const unknown = names.filter((n) => !targets.some((t) => t.name === n) && !unread.some((dir) => basename(dir) === n));
+    // A closed skills folder can hold a skill of any name, one that is found nowhere else too.
+    const holders = [libraryDir(), ...globalSkillDirs(), ...roots.flatMap(repoSkillFolders)];
+    unread.push(...closedIn(holders).filter((dir) => !names.length || names.includes(basename(dir)) || holders.includes(dir)));
+    const unknown = names.filter((n) => !targets.some((t) => t.name === n) && !unread.some((dir) => basename(dir) === n || holders.includes(dir)));
     if (unknown.length) throw new Error(`no skill named ${unknown.join(", ")} here (a folder needs a path, like ./${unknown[0]})`);
   }
   const picked = names.length ? targets.filter((t) => names.includes(t.name)) : targets;

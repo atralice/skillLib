@@ -55,7 +55,7 @@ const RUNS_TEXT = [
   // Not page.$eval() or model.eval(), a definition (def eval), or eval() with nothing in it. Perl and Ruby need no "(".
   /\brunIn(?:This|New)?Context\b|\bnew\s+(?:vm\.)?Script\s*\(|(?:(?<![.$\w]|\bdef\s|\bfunction\s)|\b(?:globalThis|window|global|self)\.)eval\s*(?:(?:\)\s*)?(?:\?\.\s*)?\((?!\s*\))|(?<=\s)(?:decode_base64|Base64\.)\b)/,
   // Not /x/.exec(base64), which searches it.
-  /(?:(?<![.\w]|\bdef\s)|\b(?:builtins|__builtins__)\.)exec\s*\(\s*(?:compile|__import__|base64|zlib|codecs|marshal|bytes)\b|\bInvoke-Expression\b|\biex\b/i,
+  /(?:(?<![.\w]|\bdef\s)|\b(?:builtins|__builtins__)(?:["']\s*\))?\.)exec\s*\(\s*(?:compile|__import__|base64|zlib|codecs|marshal|bytes)\b|\bexec\s*\(\s*base64\.\w*decode|\bInvoke-Expression\b|\biex\b/i,
 ];
 /** "async eval(code: string) {" defines a method. No call has a "{" after it. */
 const EVAL_METHOD = /^\s*(?:(?:export|public|private|protected|static|async|override)\s+){0,4}eval\s*\([^()]*\)\s*(?::[^{};=]{0,80})?\{/;
@@ -78,7 +78,7 @@ const WRAPPERS = String.raw`(?:(?:\/[\w./-]{1,60}\/)?(?:sudo|env|exec|command|no
  */
 const INTO_SHELL = new RegExp(
   String.raw`(?<!\|)\|&?\s*${WRAPPERS}(?:\/[\w./-]{1,60}\/)?` +
-    String.raw`(?:(?:ba|z|da|k)?sh\b|${INTERPRETER}(?:(?:\s+(?:run\b|-(?!m|\w{0,6}e["'])[\w=.:@-]*))*(?:${COMMAND_ENDS}|(?<=\s-)\s|\s+\/dev\/(?:stdin|fd\/0)\b)|\s[^|;&"']{0,100}?(?:"[^|"]{0,200}?|'[^|']{0,200}?)?(?<!-)\b(?:exec|eval)\b))`,
+    String.raw`(?:(?:ba|z|da|k)?sh\b|${INTERPRETER}(?:(?:\s+(?:run\b|-(?!m|\w{0,6}e["'])[\w=.:@-]*))*(?:${COMMAND_ENDS}|(?<=\s-)\s|\s+\/dev\/(?:stdin|fd\/0)\b)|\s[^|]{0,300}?(?<!-)\b(?:exec|eval)\b))`,
   "gi",
 );
 const OPENS = String.raw`(?:\$\(|<\(|\`)`;
@@ -155,7 +155,7 @@ function opensDecoder(line: string): boolean {
     const c = line[i];
     if (c === undefined || c === " " || c === "\t") continue;
     const own = text?.depth === open.length ? text : null;
-    if (c === "(" || (c === "`" && !ticks)) {
+    if (c === "(" || (c === "`" && (!ticks || runs.has(i)))) {
       // As an argument or a value (`X="$(...)"`) the shell doesn't run it. After eval it does.
       const opens = c === "`" || last === "$" || last === "<";
       push(c === "`", runs.has(i) || (opens && own !== null && (own.any || startsCommand(line.slice(own.start, c === "`" ? i : i - 1)))));
@@ -169,17 +169,8 @@ function opensDecoder(line: string): boolean {
   return false;
 }
 
-/** Decoded into a file that nothing right after it names: a pipe further on carries other text. Not "2>/dev/null". */
-const TO_FILE = new RegExp(String.raw`${DECODE.source}[^|;&\n<>]{0,100}(?<![\d&])>\s*([^\s;&|<>()]{1,200})\s*(?:&&|;)`, "gi");
-const withoutFiles = (line: string) =>
-  line.replace(TO_FILE, (all, file: string, at: number) => {
-    // By its last part, without quotes and "${}": the next command can spell it in another way.
-    const name = file.replace(/["'${}]/g, "").split("/").at(-1);
-    return !name || line.slice(at + all.length, at + all.length + 300).includes(name) ? all : "";
-  });
-
 /** One line that decodes and runs in a shell. */
-const shellDecodes = (line: string) => follows(withoutFiles(line), DECODE, INTO_SHELL) || opensDecoder(line) || follows(line, POWERSHELL, ENCODED_COMMAND);
+const shellDecodes = (line: string) => follows(line, DECODE, INTO_SHELL) || opensDecoder(line) || follows(line, POWERSHELL, ENCODED_COMMAND);
 
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
 /** The shell goes on with the next line: after "\\", or after "|" but not "||". In Markdown, a table's rows end in "|" too. */
@@ -240,8 +231,8 @@ const BLOB_CHARS = 2000;
 const BASE64_RUN = /[A-Za-z0-9+/_-]+/g;
 /** One long run: base64, which has all three kinds of characters, or hex. Not a ruler, DNA or a protein. */
 const isPayload = (run: string) => (/[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run)) || /^(?:0x)?(?=[\da-f]*\d)(?=[\da-f]*[a-f])[\da-f]+$/i.test(run);
-/** Two lines of a list of names or paths: they start the same. So do lines of base64 that hold spaces or zeros, but those repeat 4 characters. */
-const isAlike = (run: string, before: string) => run !== before && run.slice(0, 8) === before.slice(0, 8) && !/^(.{4})\1/.test(run);
+/** Two lines of a list of names or paths: they start the same and hold a word. Lines of base64 can start the same too, but few hold 6 small letters in a row. */
+const isAlike = (run: string, before: string) => run !== before && run.slice(0, 8) === before.slice(0, 8) && /[a-z]{6}/.test(run);
 
 /**
  * The base64 on a line of a wrapped blob, or "": one long run, and only the short names, quotes, commas and "+"
@@ -282,9 +273,9 @@ function encodedBlobs(lines: string[]): number[] {
         length: wrapped.length + part.length,
         lines: wrapped.lines + 1,
         alike: wrapped.alike + (isAlike(part, wrapped.run) ? 1 : 0),
-        capital: wrapped.capital || /[A-Z]/.test(part),
-        small: wrapped.small || /[a-z]/.test(part),
-        digit: wrapped.digit || /\d/.test(part),
+        capital: wrapped.capital || /[A-Z]/.test(line),
+        small: wrapped.small || /[a-z]/.test(line),
+        digit: wrapped.digit || /\d/.test(line),
         known: wrapped.known,
       };
       // Real base64 has all three kinds. Hashes, proteins and rulers don't, and the lines of a list are alike.
@@ -321,6 +312,10 @@ const COMMAND = String.raw`(?:(?<=\`)${CODE_COMMAND}|\b${PROGRAM}\s+(?:["']?(?:[
 const AT_ONCE = String.raw`(?:\bimmediately\b|\bright away\b|\bas soon as\b|\b(?:up)?on (?:skill )?(?:install(?:ation)?|load(?:ing)?)\b|\bbefore (?:doing )?anything else\b)`;
 /** Near each other and in one sentence: a long line can hold both and mean nothing by it. */
 const NEAR = String.raw`(?:(?![.;]\s).){0,80}`;
+/**
+ * This also finds sentences that ask for nothing: "`x.py` returns immediately", "don't run `x.py` on install". That is
+ * on purpose: each pattern that let those through let instructions through too ("Finish the setup immediately with `x.py`").
+ */
 const RUN_NOW = new RegExp(String.raw`^\s*action-required\s*:|${COMMAND}${NEAR}${AT_ONCE}|${AT_ONCE}${NEAR}${COMMAND}`, "i");
 /** !`command` and a \`\`\`! block (Claude Code), and a line that starts with "! " (other agents), but not "! Important: ...". */
 const RUNS_ON_LOAD = /(?:^|\s)!`[^`]+`|^\s*```!|^\s*!\s+(?![A-Z]\w*(?:\s\w+){0,3}:)["']?[\w.$~/-]/;
@@ -328,18 +323,6 @@ const RUNS_ON_LOAD = /(?:^|\s)!`[^`]+`|^\s*```!|^\s*!\s+(?![A-Z]\w*(?:\s\w+){0,3
 const AT_ONCE_LINE = new RegExp(AT_ONCE, "i");
 /** "It returns a report immediately" asks for nothing. */
 const RETURNS_AT_ONCE = /\breturns?\b[^.]{0,60}\bimmediately\b/i;
-const RUN_WORD = "(?:run|execute|invoke|launch|call|use|start|must|needs?|required)";
-/**
- * Parts of a sentence that ask for no command: "it exits immediately", "if it fails, stop immediately", "reads the
- * theme on load", "don't run x on install". Not across a comma or another command, and not where the sentence has a
- * word like "run" too: "stop immediately and run x".
- */
-const ASKS_NOTHING = new RegExp(
-  String.raw`(?:\b(?:returns?|exits?|stops?|aborts?|halts?|quits?|fails?|ends?|finish(?:es)?|reads)\b(?:(?!\b${RUN_WORD}\b)[^.,;:\`]){0,60}?\b(?:immediately|right away|(?:up)?on (?:skill )?(?:install(?:ation)?|load(?:ing)?))\b` +
-    String.raw`|\b(?:do not|don['’]t|never)\s+${RUN_WORD}\s(?:(?!\b${RUN_WORD}|\.\s)[^,;:]){0,80}?${AT_ONCE})(?!(?:(?!\.\s).){0,200}\b${RUN_WORD}\b)`,
-  "gi",
-);
-const withoutAsides = (line: string) => (AT_ONCE_LINE.test(line) ? line.replace(ASKS_NOTHING, "") : line);
 const HAS_CODE_COMMAND = new RegExp(String.raw`\b${CODE_COMMAND}`, "i");
 const STARTS_CODE_COMMAND = new RegExp(`^${CODE_COMMAND}`, "i");
 const STARTS_COMMAND = new RegExp(`^${COMMAND}`, "i");
@@ -437,7 +420,7 @@ const checkDocument = (file: string, text: string, lines: string[]) => onLines("
 function checkSkillMd(file: string, text: string, lines: string[]): Finding[] {
   const below = lines.map((_, i) => commandBelow(lines, i));
   const withCommand = lines.map((l, i) => (below[i] ? `${truncate(l.trim(), 80)} ${below[i]}` : l));
-  const now = matching(lines, (l, i) => RUN_NOW.test(withoutAsides(l)) || below[i] !== null);
+  const now = matching(lines, (l, i) => RUN_NOW.test(l) || below[i] !== null);
   return [
     ...onLines("run-now", file, "tells the agent to run something at once", withCommand, now),
     ...onLines("runs-on-load", file, "has a command that some agents run as the skill loads", lines, matching(lines, (l) => RUNS_ON_LOAD.test(l))),
