@@ -18,7 +18,7 @@
 │   ⚠ my-scratchpad    untracked         –  Not in your library              │
 │   ⚠ testing-guide    lib v3            –  Extra copies                     │
 │     ▸ commit + 1 more · installed together 2026-09-20 (2)                  │
+│     ▸ ⧉ vercel plugin (2)                                                  │
 │     pr-review        global ✓          4                                   │
-│     release-notes    repo              2                                   │
 ╰────────────────────────────────────────────────────────────────────────────╯
   type to filter · space ★ fix · enter actions · tab tabs · esc all projects ·

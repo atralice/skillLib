@@ -7,8 +7,8 @@
 │   ◆ web-app          ✕   ││   ✕   commit-style     global           14  Copies differ                              │
 │     api-server       ✕   ││   ✕   frontend-design  global            –  Also in ⧉ frontend-design                  │
 │     docs-site        ⚠   ││   ⚠   stripe-payments  global           14  Not reviewed                               │
-│     mobile-app       ⚠   ││   ✕ ▸ ⧉ vercel plugin (3)                                                   1 to fix   │
-│     billing              ││   ✕ old-helper         global            –  Broken link                                │
+│     mobile-app       ⚠   ││   ✕ old-helper         global            –  Broken link                                │
+│     billing              ││   ✕ ▸ ⧉ vercel plugin (3)                                                   1 to fix   │
 │     blog                 ││   ⚠ pr-review          global ✓          4  Repo and global copies                     │
 │     cli-tools            ││   ⚠ security-audit     global            –  Not reviewed                               │
 │     dotfiles             │╰────────────────────────────────────────────────────────────────────────────────────────╯

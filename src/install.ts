@@ -4,9 +4,11 @@ import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { auditSkill, riskSaid, type Finding } from "./audit.js";
 import { enabledHarnesses, setKeepGlobal } from "./config.js";
 import { globalInstallDirs } from "./harnesses.js";
 import { addSkill, entryExists, importSkill, isLink, linkDir, stash, type Change } from "./library.js";
+import { messageOf } from "./output.js";
 import { realpathOrNull, userHome } from "./paths.js";
 import { projectHere } from "./project.js";
 import { isDir, isSkillDir, readSkillInfo, treeHash, copySkill } from "./skills.js";
@@ -43,7 +45,7 @@ export async function searchSkills(query: string): Promise<SkillHit[]> {
   try {
     res = await fetch(url, { signal: AbortSignal.timeout(SEARCH_TIMEOUT_MS) });
   } catch (err) {
-    throw new Error(timedOut(err) ? `skills.sh search timed out after ${SEARCH_TIMEOUT_MS / 1000}s` : `skills.sh search failed (${err instanceof Error ? err.message : err})`);
+    throw new Error(timedOut(err) ? `skills.sh search timed out after ${SEARCH_TIMEOUT_MS / 1000}s` : `skills.sh search failed (${messageOf(err)})`);
   }
   if (!res.ok) throw new Error(`skills.sh search failed (${res.status})`);
   const data = (await res.json()) as { skills?: { name?: string; source?: string; skillId?: string; id?: string; installs?: number }[] };
@@ -73,6 +75,8 @@ export function parseInstallSpec(input: string): InstallSpec | null {
     const url = new URL(asUrl);
     const host = url.hostname.replace(/^www\./, "");
     const parts = url.pathname.split("/").filter(Boolean);
+    // skills.sh/site/<host>/<skill>: hosted on any website, not on GitHub. "site" isn't an owner.
+    if (host === "skills.sh" && parts[0] === "site") return null;
     if (host === "skills.sh" && parts.length >= 2) text = parts.length >= 3 ? `${parts[0]}/${parts[1]}@${parts.slice(2).join("/")}` : `${parts[0]}/${parts[1]}`;
     else if (host === "github.com" && parts.length >= 2) {
       const repo = parts[1]!.replace(/\.git$/, "");
@@ -190,7 +194,7 @@ export async function downloadGitHub(owner: string, repo: string, ref = "HEAD"):
     res = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   } catch (err) {
     rmSync(dest, { recursive: true, force: true });
-    throw new Error(`couldn't download ${owner}/${repo} (${err instanceof Error ? err.message : err})`);
+    throw new Error(`couldn't download ${owner}/${repo} (${messageOf(err)})`);
   }
   if (!res.ok || !res.body) {
     rmSync(dest, { recursive: true, force: true });
@@ -241,6 +245,8 @@ export type InstalledSkill = {
   project?: Change;
   /** Global folders the skill was written to. */
   global?: string[];
+  /** What the check found. Without --allow-risky, the reason the skill was skipped. */
+  findings?: Finding[];
   /** Where a global copy's edits went before --force replaced it; `skilllib restore` puts them back. */
   backedUp?: string;
 };
@@ -286,18 +292,32 @@ export function installGlobal(name: string, { force = false } = {}): { ok: true;
   return { ok: true, dirs: wrote, ...(backedUp ? { backedUp } : {}) };
 }
 
-/** Imports skill folders into the library, then into this project or the global folders. */
+/**
+ * Imports skill folders into the library, then into this project or the global folders. Each is checked first:
+ * one with findings goes nowhere, not even the library, unless `allowRisky`. `force` doesn't allow it.
+ */
 export function installFound(
   dirs: string[],
   source: string,
-  { force = false, global = false, allowTracked = false }: { force?: boolean; global?: boolean; allowTracked?: boolean } = {},
+  { force = false, global = false, allowTracked = false, allowRisky = false }: { force?: boolean; global?: boolean; allowTracked?: boolean; allowRisky?: boolean } = {},
 ): InstalledSkill[] {
   const root = global ? null : projectHere();
   const label = source.startsWith("/") || source.startsWith(".") ? source : `skills.sh: ${source}`;
   return dirs.map((dir) => {
-    const imported = importSkill(dir, { force });
+    // The download, not the copy: copySkill leaves node_modules out, and that folder is a sign.
+    const findings = auditSkill(dir);
+    if (findings.length && !allowRisky) {
+      return { name: basename(dir), source, status: "skipped", reason: `not installed, it ${riskSaid(findings)} (pass --allow-risky if you trust it)`, findings };
+    }
+    let imported: ReturnType<typeof importSkill>;
+    try {
+      imported = importSkill(dir, { force, findings });
+    } catch (err) {
+      // One that can't be copied: the others in a pack still are, and all are listed.
+      return { name: basename(dir), source, status: "skipped", reason: `couldn't be installed: ${messageOf(err)}`, ...(findings.length ? { findings } : {}) };
+    }
     if (imported.status !== "exists") recordOrigin(imported.name, label);
-    const row: InstalledSkill = { name: imported.name, source, status: imported.status };
+    const row: InstalledSkill = { ...imported, source };
     if (imported.status === "exists") {
       row.reason = "the library already has a different version (pass --force)";
       return row;
@@ -317,10 +337,20 @@ export function installFound(
     row.project = addSkill(root, imported.name, { force, allowTracked });
     if (row.project.action === "skipped") {
       row.status = "skipped";
-      row.reason = row.project.reason;
+      row.reason = `${row.project.reason} (${row.name} is in your library)`;
     }
     return row;
   });
+}
+
+/**
+ * What to pass to `install` for a name: the skills with just that name, else the other matches. Only a GitHub repo's
+ * (skills.sh also lists skills that any website serves), and only plain ids: an agent runs a command with one of these.
+ */
+export function sourcesFor(name: string, hits: SkillHit[]): string[] {
+  const able = hits.filter((h) => /^[\p{L}\p{N}_./:-]+$/u.test(h.skillId) && parseInstallSpec(`${h.source}@${h.skillId}`));
+  const exact = able.filter((h) => h.skillId === name || h.name === name);
+  return (exact.length ? exact : able).map((h) => `${h.source}@${h.skillId}`);
 }
 
 /** Local folder, or a downloaded GitHub repo. `many` is a repo with several skills and no name picked. */

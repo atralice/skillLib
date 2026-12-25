@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { plural } from "./output.js";
 import type { SkillState } from "./library.js";
 import { libraryDir } from "./paths.js";
 import { isSkillDir, treeHash } from "./skills.js";
@@ -83,7 +84,7 @@ export function checkBrief(rows: CheckRow[], ctx: { days: number; repo: string |
   const unused = rows.filter((r) => r.uses === 0);
   const unusedGlobal = global.filter((r) => r.uses === 0 && r.lever !== "skilllib");
   const unusedTokens = tokenSum(unusedGlobal);
-  const n = (count: number) => `${count} skill${count === 1 ? "" : "s"}`;
+  const n = (count: number) => plural(count, "skill");
   const lines = [
     `${n(rows.length)}. ~${rough(globalTokens)} tokens of names and descriptions in every prompt${ctx.repo ? `, plus ~${rough(tokenSum(repo))} from this repo` : ""}.`,
     `${unused.length} had no Claude Code use in ${ctx.days} days. A zero is a hint: Cursor and Codex aren't in these transcripts.`,

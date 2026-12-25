@@ -2,11 +2,12 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { AGENTS_SKILLS_DIR, BUILD_DIRS, claudeDir, GROK_SKILLS_DIR, isRepoSkillLocation, libraryDir, MANIFEST_FILE, PROJECT_SKILLS_DIR, readState, realNative, realpathOrNull, skilllibHome, userHome, writeState } from "./paths.js";
+import { auditSkill, type Finding } from "./audit.js";
 import { ALL_PROJECT_DIRS, harness, installDirs, projectDirsInUse, type HarnessId } from "./harnesses.js";
 import { allowsTrackedLinks, enabledHarnesses, setKeepGlobal } from "./config.js";
 import { excludePersonal, knownProjects, mainCheckout, personalPinsFile, pinsIn, readManifest, writeManifest, type Dependency, type Manifest } from "./project.js";
 import { globalSkillDirs, libraryOrigins, originFor, projectSkillsLock, recordOrigin } from "./sources.js";
-import { copySkill, isDir, readSkillInfo, skillDirsIn, treeHash } from "./skills.js";
+import { copySkill, hasSkillMd, isDir, readSkillInfo, skillDirsIn, treeHash } from "./skills.js";
 import { localStamp, tildify } from "./output.js";
 import { forgetLatest, getVersion, latestVersion, versionDir, versionForHash } from "./versions.js";
 
@@ -1238,27 +1239,37 @@ export function updateProject(root: string, names?: string[], { force = false, a
 /**
  * Copies a skill folder into the library (new skill, or new content for an
  * existing one). Existing library skills are only overwritten with --force.
+ * Every way into the library comes through here, so the check for signs of malware is here: before the copy, which
+ * leaves node_modules out. It reports and doesn't refuse. `install` refuses, so it checks first and passes `findings`.
  */
-export function importSkill(dir: string, { force = false } = {}): { name: string; status: "added" | "updated" | "unchanged" | "exists" } {
+export function importSkill(
+  dir: string,
+  { force = false, findings = auditSkill(dir) }: { force?: boolean; findings?: Finding[] } = {},
+): { name: string; status: "added" | "updated" | "unchanged" | "exists"; findings?: Finding[] } {
+  if (!hasSkillMd(dir)) throw new Error(`${dir}: its SKILL.md isn't a file that can be read`);
   const name = basename(dir);
+  const risk = findings.length ? { findings } : {};
   const to = librarySkillDir(name);
   const existing = treeHash(to);
   const incoming = treeHash(dir);
-  if (existing === incoming) return { name, status: "unchanged" };
-  if (existing !== null && !force) return { name, status: "exists" };
+  if (existing === incoming) return { name, status: "unchanged", ...risk };
+  if (existing !== null && !force) return { name, status: "exists", ...risk };
   mkdirSync(libraryDir(), { recursive: true });
   // A new version keeps where the skill first came from (saving a repo's edits doesn't make it "from that repo").
-  const origin = existing !== null && libraryOrigins()[name] ? null : originFor(dir);
+  // Read in any case: when that file is broken, it must stop this before the copy and not after it.
+  const known = libraryOrigins()[name];
+  const origin = existing !== null && known ? null : originFor(dir);
   // What's there now becomes a version first (an edit made in the library itself, say): replacing it loses nothing.
   if (existing !== null) {
     forgetLatest(name); // read the library as it is now, not as this process last saw it
     latestVersion(name);
   }
+  mkdirSync(dirname(versionDir(name, 1)), { recursive: true }); // where versions can't be saved, this too stops before the copy
   copySkill(dir, to);
   if (origin) recordOrigin(name, origin);
   forgetLatest(name);
   latestVersion(name);
-  return { name, status: existing === null ? "added" : "updated" };
+  return { name, status: existing === null ? "added" : "updated", ...risk };
 }
 
 function backupIndexFile(bucket: string): string {

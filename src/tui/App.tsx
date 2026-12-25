@@ -12,7 +12,7 @@ import { color } from "./theme.js";
 import { reviewPrompt, writeSkillPrompt } from "./prompts.js";
 import * as W from "./world.js";
 import { isShared } from "../git.js";
-import { tildify } from "../output.js";
+import { plural, tildify } from "../output.js";
 
 
 type Place = "projects" | "library" | "global" | "plugins" | "health" | "settings";
@@ -436,7 +436,7 @@ function projectItems(w: W.World): Item[] {
       cells: [
         { text: p.name === w.cwd ? "◆ " : "  ", width: 2, color: color.accent },
         { text: p.name, width: 18 },
-        { text: p.skills.length ? `${p.skills.length} skill${p.skills.length === 1 ? "" : "s"}` : "–", width: 10, color: color.muted },
+        { text: p.skills.length ? plural(p.skills.length, "skill") : "–", width: 10, color: color.muted },
         { text: t.problem ? `✕ ${t.problem}` : "", width: 5, color: color.red },
         { text: t.suggestion ? `⚠ ${t.suggestion}` : "", grow: true, color: color.yellow },
       ] as Cell[],
@@ -494,7 +494,7 @@ function libraryItems(w: W.World, nameW: number, ui: Ui): Item[] {
         { text: sev ? sev.icon : " ", width: 2, color: sev?.color },
         { text: clip(l.name, nameW), width: nameW },
         { text: `v${l.latest}`, width: 5, color: color.accent },
-        { text: clip(`${repos.length} repo${repos.length === 1 ? "" : "s"}${behind ? `, ${behind} behind` : ""}`, 16), width: 16, color: behind ? color.yellow : color.muted },
+        { text: clip(`${plural(repos.length, "repo")}${behind ? `, ${behind} behind` : ""}`, 16), width: 16, color: behind ? color.yellow : color.muted },
         { text: usesText(uses), width: 6, color: color.muted },
         { text: " " + (issues[0]?.short ?? w.descriptions[l.name] ?? ""), grow: true, color: sev ? sev.color : color.faint },
       ],
@@ -593,7 +593,7 @@ function pluginItems(w: W.World, columns: number, skillW: number, ui: Ui, issues
         { text: clip(name, nameW), width: nameW, color: p.on === false ? color.muted : undefined },
         { text: harness(p.agent).icon, width: 3, color: harness(p.agent).color },
         { text: clip(cursor ? "–" : W.pluginScope(p), scopeW), width: scopeW, color: p.repo ? color.blue : color.muted },
-        ...(wide ? [{ text: clip(`${n} skill${n === 1 ? "" : "s"}${p.parts.length ? ` +${p.parts.length}` : ""}`, 13), width: 13, color: color.muted }] : []),
+        ...(wide ? [{ text: clip(`${plural(n, "skill")}${p.parts.length ? ` +${p.parts.length}` : ""}`, 13), width: 13, color: color.muted }] : []),
         { text: state.padEnd(4), width: 4, color: stateColor },
         ...(wide ? [{ text: cursor ? "    – " : usesText(uses), width: 6, color: color.muted }] : []),
         // Your skills it repeats, across its issues; else its worst issue.
@@ -614,7 +614,7 @@ function pluginItems(w: W.World, columns: number, skillW: number, ui: Ui, issues
         }], width);
         b.line();
         const label = (t: string) => [t.padEnd(12), color.muted] as Seg;
-        const uses = (n: number) => (n ? `${n} use${n === 1 ? "" : "s"}` : "unused");
+        const uses = (n: number) => (n ? plural(n, "use") : "unused");
         const skills = p.skills.map((s) => (cursor || !w.days ? s.name : `${s.name} (${uses(W.totalUses(w, W.pluginSkillKey(p, s.name)))})`));
         wrap(skills.join(" · ") || "none", width - 16, 4).forEach((l, i) => b.line(label(i ? "" : "Skills"), [l, color.text]));
         b.line(label("Also brings"), [p.parts.join(", ") || "nothing else", p.parts.length ? color.text : color.faint]);
@@ -873,7 +873,7 @@ export function App({ initial, reload, loadUsage }: { initial: W.World; reload: 
     const locals = dashboard ? members.flatMap((m) => (m.skill?.local && m.skill.local.source !== "repo" ? [m.skill.local] : [])) : [];
     const libs = members.flatMap((m) => (m.lib ? [m.lib] : []));
     const usedIn = (w: W.World) => w.projects.filter((p) => names.some((n) => (w.usage[p.name]?.[n] ?? 0) > 0)).map((p) => p.name);
-    const n = (k: number) => `${k} skill${k === 1 ? "" : "s"}`;
+    const n = (k: number) => plural(k, "skill");
     return [
       ...(mine.length
         ? [
@@ -930,7 +930,7 @@ export function App({ initial, reload, loadUsage }: { initial: W.World; reload: 
     });
     const autoFixes = fixAllList(all);
     const fix = autoFixes.length
-      ? [row("#fixall", `✦ Fix ${autoFixes.length} issue${autoFixes.length === 1 ? "" : "s"} automatically…`, ["You'll see the list first and can untick any of them.", "", "Decisions (marked \"your call\") are never applied automatically: open the skill to choose."], () => setModal({ kind: "fixall", items: autoFixes, cursor: 0 }))]
+      ? [row("#fixall", `✦ Fix ${plural(autoFixes.length, "issue")} automatically…`, ["You'll see the list first and can untick any of them.", "", "Decisions (marked \"your call\") are never applied automatically: open the skill to choose."], () => setModal({ kind: "fixall", items: autoFixes, cursor: 0 }))]
       : [];
     if (dashboard) {
       const repo = open!;
@@ -1587,7 +1587,7 @@ export function App({ initial, reload, loadUsage }: { initial: W.World; reload: 
     };
     body = (
       <ListPanel
-        title={modal.target ? (picked.size ? `Add ${picked.size} skill${picked.size === 1 ? "" : "s"} to ${modal.target}` : `Add a skill to ${modal.target}`) : "New skill"}
+        title={modal.target ? (picked.size ? `Add ${plural(picked.size, "skill")} to ${modal.target}` : `Add a skill to ${modal.target}`) : "New skill"}
         focused
         width={columns}
         height={bodyH}

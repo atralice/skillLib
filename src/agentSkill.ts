@@ -1,10 +1,11 @@
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { enabledHarnesses } from "./config.js";
 import { globalInstallDirs, HARNESSES, type HarnessId } from "./harnesses.js";
 import { entryExists, isLink, linkDir } from "./library.js";
 import { OWN_SKILL_MARKER } from "./paths.js";
 import { tildify } from "./output.js";
+import { readIfFile } from "./skills.js";
 
 /**
  * The `skilllib` skill: tells agents how to answer "which skills can you use
@@ -26,6 +27,15 @@ function shippedSkill(): string {
  */
 export function agentSkillDirs(enabled: HarnessId[] = enabledHarnesses()): string[] {
   return globalInstallDirs(enabled).map((d) => join(d, AGENT_SKILL_NAME));
+}
+
+/** Exactly the skill skilllib ships, and no other file: the marker alone could be anyone's. */
+export function isShippedSkill(dir: string): boolean {
+  try {
+    return isOurs(dir) && readdirSync(dir).every((f) => ["SKILL.md", OWN_SKILL_MARKER, ".DS_Store"].includes(f)) && readIfFile(join(dir, "SKILL.md")) === shippedSkill();
+  } catch {
+    return false; // it can't be read, which the audit then reports
+  }
 }
 
 function isOurs(dir: string): boolean {

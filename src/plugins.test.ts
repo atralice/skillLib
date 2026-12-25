@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { endTempHome, tempHome } from "./testing.js";
 import { setHarnesses } from "./config.js";
 import { findIssues, runFix, usageIssues } from "./health.js";
 import { addSkill, importSkill } from "./library.js";
@@ -10,7 +10,6 @@ import { claudeBinary, forgetClaudeBinary, installedPlugins, pluginBackups, remo
 import { machineSkills, skillsLoadedIn } from "./sources.js";
 
 let tmp: string;
-const realHome = process.env.HOME;
 
 function skill(dir: string, body = "x") {
   mkdirSync(dir, { recursive: true });
@@ -25,18 +24,13 @@ function installed(...ids: string[]) {
 }
 
 beforeEach(() => {
-  tmp = mkdtempSync(join(tmpdir(), "skilllib-plugins-"));
-  process.env.HOME = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, "home");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
+  tmp = tempHome("plugins", { state: "home", linked: true });
   setHarnesses(["claude-code"]);
   mkdirSync(join(tmp, ".claude"), { recursive: true });
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = realHome;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  endTempHome(tmp);
 });
 
 test("a synced plugin is turned off in settings.json, keeping everything else there, after its skills are saved", () => {

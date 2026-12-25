@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { riskNote } from "./audit.js";
 import { importSkill, type Backup } from "./library.js";
 import { claudeDir, readJson, readState, skilllibHome, userHome, writeState } from "./paths.js";
 import { localStamp } from "./output.js";
-import { skillDirsIn } from "./skills.js";
+import { hasSkillMd, isDir, skillDirsIn } from "./skills.js";
 import { enabledPlugins, installedPluginsJson, machineSkills, pluginDirCandidates, type InstallEntry, type SourcedSkill } from "./sources.js";
 import { latestVersion } from "./versions.js";
 
@@ -185,7 +186,7 @@ export function installedPlugins(): InstalledPlugin[] {
 /** Cursor's marketplace plugins: what they bring, never whether they're on (Cursor keeps that in its database). */
 export function cursorPlugins(): InstalledPlugin[] {
   const cache = join(userHome(), ".cursor", "plugins", "cache");
-  const dirs = (p: string) => (existsSync(p) ? readdirSync(p).filter((d) => !d.startsWith(".") && statSync(join(p, d)).isDirectory()) : []);
+  const dirs = (p: string) => (existsSync(p) ? readdirSync(p).filter((d) => !d.startsWith(".") && isDir(join(p, d))) : []);
   return dirs(cache).flatMap((marketplace) =>
     dirs(join(cache, marketplace)).flatMap((plugin) => {
       const versions = dirs(join(cache, marketplace, plugin)).map((v) => join(cache, marketplace, plugin, v));
@@ -396,6 +397,12 @@ function removedFile(): string {
 /** `on`: whether it was on when it was uninstalled (missing in older records: put back on). */
 type Removed = { id: string; scope: string; projectPath?: string; on?: boolean; at: string };
 
+/** Why these skills can't all go into your library, or null. Asked before the first one does: never half done. */
+export function cantCopy(dirs: string[]): string | null {
+  const odd = dirs.filter((dir) => !hasSkillMd(dir)).map((dir) => basename(dir));
+  return odd.length ? `${odd.join(", ")} can't be copied into Your skills, because its SKILL.md isn't a file that can be read` : null;
+}
+
 /**
  * Keeps your skills and removes the plugin that duplicates them. Its other skills (ones you don't already
  * have, in your library or your global folders) are copied into Your skills first, so nothing it brought is lost.
@@ -411,8 +418,11 @@ export function removePlugin(plugin: ClaudePlugin, how: "delete" | "off"): { ok:
   if (uninstall && !claudeBinary()) return { ok: false, message: `${plugin.id}: nothing changed; Claude Code's CLI didn't run (tried \`claude\` on your PATH and ~/.local/bin/claude)` };
   // Your own copy wins: the plugin's version of a skill you have never goes into your library.
   const yours = new Set(machineSkills().filter((m) => m.movable).map((m) => m.name));
-  const imported = plugin.skills.filter((dir) => !yours.has(basename(dir)) && latestVersion(basename(dir)) === null).map((dir) => importSkill(dir).name);
-  const saved = imported.length ? `; ${imported.join(", ")} copied into Your skills` : "";
+  const lacking = plugin.skills.filter((dir) => !yours.has(basename(dir)) && latestVersion(basename(dir)) === null);
+  const odd = cantCopy(lacking);
+  if (odd) return { ok: false, message: `${plugin.id}: nothing changed; ${odd}` };
+  const imported = lacking.map((dir) => importSkill(dir));
+  const saved = imported.length ? `; ${imported.map((r) => r.name).join(", ")} copied into Your skills${imported.map(riskNote).join("")}` : "";
   const r = uninstall ? uninstallPlugin(plugin) : setPluginOn(plugin, false);
   if (!r.ok) return { ok: false, message: `${r.message}${saved}` };
   // One install goes; another (in a project) stays, and the message says so.

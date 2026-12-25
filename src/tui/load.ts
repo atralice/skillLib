@@ -44,6 +44,7 @@ import {
   type ProjectSkill,
   trackBlocker,
 } from "../library.js";
+import { riskNote } from "../audit.js";
 import { moveGlobalSkills } from "../move.js";
 import { PROJECT_SKILLS_DIR, realPath } from "../paths.js";
 import { knownProjects, personalPinsFile, pinsIn, projectHere, readableRoots, readManifest, rememberProjects, type Manifest } from "../project.js";
@@ -51,6 +52,7 @@ import { isDir, readSkillInfo, treeHash } from "../skills.js";
 import { foldersOf } from "../tidy.js";
 import {
   claudeBinary,
+  cantCopy,
   cursorPlugins,
   forgetClaudeBinary,
   installedPlugins,
@@ -66,7 +68,7 @@ import { libraryOrigins, machineSkills, recordOrigin, skillsLoadedIn, type Sourc
 import { scanUsage, skillOf } from "../usage.js";
 import { forgetLatest, latestVersion, versionForHash, versionHistory } from "../versions.js";
 import { failed, followUp, said as resultSaid, type Fix, type LocalSkill, type MachineSkill, type Ops, type Plugin, type Project, type Result, type World } from "./world.js";
-import { localStamp, tildify } from "../output.js";
+import { localStamp, strandedSaid, tildify } from "../output.js";
 
 /** Folder names, with as many parent folders as it takes to tell repos apart (ops find repos by name). */
 export function uniqueNames(roots: string[]): Map<string, string> {
@@ -398,7 +400,7 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
       : result(c, repo);
   const toLibrary = (path: string) => {
     const r = importSkill(path, { force: true });
-    return r.status === "unchanged" ? `${r.name} is already the same in your library` : `${r.name} v${latestVersion(r.name)?.version} is in your library`;
+    return r.status === "unchanged" ? `${r.name} is already the same in your library` : `${r.name} v${latestVersion(r.name)?.version} is in your library${riskNote(r)}`;
   };
 
   return {
@@ -457,7 +459,7 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
       // Another global copy by that name still loads: said, so nobody thinks it's gone everywhere.
       const still = stays.map((o) => tildify(o.path));
       return `Deleted ${tildify(m.path)} (in Settings › Backups)${still.length ? `; ${m.name} still loads globally from ${still.join(", ")}` : ""}${
-        left.length ? `; ${left.join(", ")} now point${left.length === 1 ? "s" : ""} at nothing: remove ${left.length === 1 ? "it" : "them"}` : ""
+        left.length ? `; ${strandedSaid(left)}` : ""
       }`;
     },
     keepGlobal: (name, keep) => (setKeepGlobal([name], keep), keep ? `${name} marked as global on purpose` : `${name} is no longer marked as global on purpose`),
@@ -482,9 +484,9 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
         return {
           moved,
           text:
-            [summary, ...(left.length ? [`${left.join(", ")} now point${left.length === 1 ? "s" : ""} at nothing: remove ${left.length === 1 ? "it" : "them"}`] : []), ...results.filter((mv) => !mv.moved).map((mv) => `${mv.name}: ${mv.reason}`)]
+            [summary, ...(left.length ? [strandedSaid(left)] : []), ...results.filter((mv) => !mv.moved).map((mv) => `${mv.name}: ${mv.reason}`)]
               .filter(Boolean)
-              .join("; ") || "Nothing moved",
+              .join("; ").concat(...results.map(riskNote)) || "Nothing moved",
         };
       };
       const results = attempt();
@@ -492,7 +494,7 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
       // Added, but git held a link back where it tracks the folder: ask once to link there, then finish the move.
       // Only for a skill that allowing those links would finish: added everywhere, nothing in the way, no copy git doesn't share.
       const finishable = (mv: (typeof results)[number]) =>
-        !mv.moved && mv.changes.length > 0 && mv.changes.every(([, c]) => c.action !== "skipped" && !c.inTheWay?.length && !c.uncommitted?.length) && mv.changes.some(([, c]) => c.blocked?.length);
+        !mv.moved && !mv.stopped && mv.changes.length > 0 && mv.changes.every(([, c]) => c.action !== "skipped" && !c.inTheWay?.length && !c.uncommitted?.length) && mv.changes.some(([, c]) => c.blocked?.length);
       const held = results.filter(finishable).flatMap((mv) => mv.changes.flatMap(([root, c]) => (c.blocked?.length ? [{ repo: label(root), name: mv.name, blocked: c.blocked }] : [])));
       if (held.length) {
         const ask = allowTracked(held);
@@ -537,16 +539,19 @@ function realOps(roots: Map<string, string>, backups: Backup[], machine: Sourced
         p.skills.flatMap((s) => ((why) => (why ? [`${s.name} in ${repo}: ${withoutForceHint(why)}`] : []))(trackBlocker(rootOf(repo), s.name) ?? addRefusal(rootOf(repo), s.name, treeHash(s.path) ?? ""))),
       );
       if (cant.length) return failed(`${id} kept, nothing changed: ${cant.join("; ")}`);
+      const odd = cantCopy(p.skills.map((s) => s.path));
+      if (odd) return failed(`${id} kept, nothing changed: ${odd}`);
       // Copies in, recording the plugin as their origin.
-      const imported = p.skills.map((s) => ({ name: s.name, status: importSkill(s.path).status }));
+      const imported = p.skills.map((s) => importSkill(s.path));
+      const risk = imported.map(riskNote).join("");
       // Skills you already had keep the origin they have.
       for (const r of imported) if (r.status !== "unchanged") recordOrigin(r.name, `plugin: ${id}`);
       // Adding them asks about links git-tracked folders held back, as Add to repos does.
       const added = repos.length ? addMany(repos, p.skills.map((s) => s.name)) : { result: "", skipped: [], notes: [] };
       // Only remove the plugin once every repo you picked has its skills.
-      if (added.skipped.length) return failed(`${id} kept: ${added.skipped.join("; ")}`);
+      if (added.skipped.length) return failed(`${id} kept: ${added.skipped.join("; ")}${risk}`);
       const n = p.skills.length;
-      const copied = `${n} skill${n === 1 ? " from " + id + " is" : "s from " + id + " are"} in your library${repos.length ? ` and in ${repos.join(", ")}` : ""}`;
+      const copied = `${n} skill${n === 1 ? " from " + id + " is" : "s from " + id + " are"} in your library${repos.length ? ` and in ${repos.join(", ")}` : ""}${risk}`;
       const notes = added.notes.length ? `; ${added.notes.join("; ")}` : "";
       const then = followUp(added.result);
       const done = (message: string): Result => (then ? { message: message + notes, then } : message + notes);

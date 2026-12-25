@@ -4,7 +4,8 @@ import { allowTrackedLinks, enabledHarnesses, keptGlobal } from "./config.js";
 import { gitInfo, isShared, relativeTo } from "./git.js";
 import { harness, HARNESSES, projectDirsInUse, type HarnessId } from "./harnesses.js";
 import { addSkill, blindSaid, blindWithoutGlobal, blockerSaid, copiesDiffer, packageDirs, packageSkillFolders, strandedLinks, nestedEntries, type NestedEntry, linksOut, trackBlocker, deleteLibrarySkill, inTheWaySaid, notWritable, syncBlocker, discardEdits, importSkill, isLink, librarySkillDir, linkAll, linkEverywhere, linkGlobal, nestedSkills, projectStatus, removeSkill, stash, syncProject, unloadGlobal, updateProject, visibilityOf, type Change, type ProjectSkill } from "./library.js";
-import { tildify } from "./output.js";
+import { riskNote } from "./audit.js";
+import { plural, strandedSaid, tildify } from "./output.js";
 import { grokDir, GROK_SKILLS_DIR, libraryDir, MANIFEST_FILE, realNative, realPath as realPathOf } from "./paths.js";
 import { isDir, skillDirsIn, treeHash } from "./skills.js";
 import { dropPersonalPin, knownProjects, personalPins, personalPinsFile, pinsIn, readableRoots, readManifest } from "./project.js";
@@ -41,11 +42,11 @@ function orThrow(r: { ok: boolean; message: string }): string {
   return r.message;
 }
 
-/** Copies a skill folder into your library; throws unless it went in (or was already there). */
+/** Copies a skill folder into your library; throws unless it went in (or was already there). Returns what to add to the message: signs of malware. */
 function intoLibrary(path: string, force = false): string {
   const r = importSkill(path, { force });
   if (r.status === "exists") throw new Error(`${r.name}: your library has a different ${r.name}; update or delete it first`);
-  return r.name;
+  return riskNote(r);
 }
 
 /** Where a pin is, in words: the repo's skilllib.json, or your personal pins. */
@@ -53,10 +54,10 @@ const pinsOf = (where: string, personal?: boolean) => (personal ? "your personal
 /** Where a new pin goes (as addSkill decides): your personal pins at a repo's top, else its skilllib.json. */
 const newPinsOf = (root: string, where: string) => pinsOf(where, personalPinsFile(root) !== null);
 
-/** Tracks a library skill where a new pin goes; throws when it couldn't. */
-function track(root: string, name: string): Change {
+/** Tracks a library skill where a new pin goes; throws when it couldn't. `risk`: what intoLibrary said, since the skill stays in the library. */
+function track(root: string, name: string, risk = ""): Change {
   const c = addSkill(root, name);
-  if (c.action === "skipped") throw new Error(`${name}: ${c.reason}`);
+  if (c.action === "skipped") throw new Error(`${name}: ${c.reason}${risk}`);
   return c;
 }
 
@@ -97,7 +98,6 @@ function summarize(where: string, verb: string, changes: Change[]): string {
   return `${where}: ${verb} ${plural(done.length, "skill")}${skipped.length ? `; skipped ${skipped.join("; ")}` : ""}`;
 }
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** Issue.at for skills in one repo, or in Global (`root` null). */
 const rows = (root: string | null, skills: string[]) => skills.map((skill) => ({ root, skill }));
 /**
@@ -704,14 +704,14 @@ export function findIssues(
                   // Checked again, packages included (not the scan's memo): a repo may have changed since.
                   const now = blindWithoutGlobal(name, doomed, everyRepo);
                   if (now.length) throw new Error(`${name}: ${blindSaid(name, now)}`);
-                  if (!libraryNames.has(name)) importSkill(movable.path);
+                  const risk = libraryNames.has(name) ? "" : riskNote(importSkill(movable.path));
                   // Package links that will point at nothing (the repo's own copy serves them): found before, said after.
                   const left = strandedLinks(name, doomed, everyRepo);
                   for (const m of machine.filter((x) => x.name === name && x.movable)) {
                     const r = unloadGlobal(m.path, m.links);
-                    if (!r.ok) throw new Error(`${name}: ${r.reason}`);
+                    if (!r.ok) throw new Error(`${name}: ${r.reason}${risk}`);
                   }
-                  return `${name} no longer loads globally${left.length ? `; ${left.join(", ")} now point${left.length === 1 ? "s" : ""} at nothing: remove ${left.length === 1 ? "it" : "them"}` : ""}`;
+                  return `${name} no longer loads globally${left.length ? `; ${strandedSaid(left)}` : ""}${risk}`;
                 },
               },
             ]
@@ -1084,8 +1084,8 @@ function repoIssues(root: string, ctx: RepoScan): void {
             label: "Copy into the library",
             hint: `${where}'s copy stays as it is`,
             run: () => {
-              intoLibrary(s.path);
-              return `${s.name} copied into your library; ${where}'s copy stays as it is`;
+              const risk = intoLibrary(s.path);
+              return `${s.name} copied into your library; ${where}'s copy stays as it is${risk}`;
             },
           },
         ],
@@ -1103,9 +1103,9 @@ function repoIssues(root: string, ctx: RepoScan): void {
             // Tracking it writes skilllib.json.
             hint: `copies it into Your skills${personalPinsFile(root) ? "" : gitNote(root, [join(root, MANIFEST_FILE)])}`,
             run: () => {
-              intoLibrary(s.path);
-              track(root, s.name);
-              return `${s.name} imported and tracked in ${where}`;
+              const risk = intoLibrary(s.path);
+              track(root, s.name, risk);
+              return `${s.name} imported and tracked in ${where}${risk}`;
             },
           },
         ],
@@ -1138,10 +1138,10 @@ function repoIssues(root: string, ctx: RepoScan): void {
             label: "Update your library from it",
             hint: teams ? `a new version in Your skills; ${where}'s copy stays as it is` : `a new version in Your skills; ${where} then tracks it`,
             run: () => {
-              intoLibrary(s.path, true);
-              if (teams) return `${s.name}: your library has ${where}'s copy; ${where}'s copy stays as it is`;
-              const c = track(root, s.name);
-              return `${s.name}: your library has ${where}'s copy as v${c.to}; ${where} tracks it`;
+              const risk = intoLibrary(s.path, true);
+              if (teams) return `${s.name}: your library has ${where}'s copy; ${where}'s copy stays as it is${risk}`;
+              const c = track(root, s.name, risk);
+              return `${s.name}: your library has ${where}'s copy as v${c.to}; ${where} tracks it${risk}`;
             },
           },
           ...(teams
@@ -1175,10 +1175,10 @@ function repoIssues(root: string, ctx: RepoScan): void {
             label: "Import it into your library",
             hint: teams ? `${where}'s copy stays as it is` : `${where} then tracks it`,
             run: () => {
-              intoLibrary(s.path);
-              if (teams) return `${s.name} copied into your library; ${where}'s copy stays as it is`;
-              track(root, s.name);
-              return `${s.name} imported and tracked in ${where}`;
+              const risk = intoLibrary(s.path);
+              if (teams) return `${s.name} copied into your library; ${where}'s copy stays as it is${risk}`;
+              track(root, s.name, risk);
+              return `${s.name} imported and tracked in ${where}${risk}`;
             },
           },
         ],
@@ -1197,8 +1197,8 @@ function repoIssues(root: string, ctx: RepoScan): void {
             label: "Copy it back into your library",
             hint: `${where}'s copy stays as it is`,
             run: () => {
-              intoLibrary(s.path);
-              return `${s.name} copied back into your library`;
+              const risk = intoLibrary(s.path);
+              return `${s.name} copied back into your library${risk}`;
             },
           },
         ],
@@ -1223,8 +1223,8 @@ function repoIssues(root: string, ctx: RepoScan): void {
                 label: "Copy the edits into Your skills",
                 hint: `${newer ? `becomes v${s.latest! + 1}; v${s.latest}'s changes aren't merged in` : "a new version there"}; ${where}'s copy and pin stay as they are (skilllib sync there would put the pinned version back)`,
                 run: () => {
-                  intoLibrary(s.path, true);
-                  return `${s.name}: the edits are in Your skills as v${latestVersion(s.name)?.version}; ${where} stays as it is`;
+                  const risk = intoLibrary(s.path, true);
+                  return `${s.name}: the edits are in Your skills as v${latestVersion(s.name)?.version}; ${where} stays as it is${risk}`;
                 },
               },
             ]
@@ -1233,10 +1233,9 @@ function repoIssues(root: string, ctx: RepoScan): void {
             label: "Save as a new version in Your skills",
             hint: `${newer ? `becomes v${s.latest! + 1}; v${s.latest}'s changes aren't merged in` : `becomes v${(s.latest ?? 0) + 1}; ${where} uses it`}${gitNote(root, [join(root, MANIFEST_FILE)])}`,
             run: () => {
-              importSkill(s.path, { force: true });
-              const c = addSkill(root, s.name);
-              if (c.action === "skipped") throw new Error(`${s.name}: ${c.reason}`);
-              return `${s.name}: saved as v${c.to}; ${where} uses it`;
+              const risk = intoLibrary(s.path, true);
+              const c = track(root, s.name, risk);
+              return `${s.name}: saved as v${c.to}; ${where} uses it${risk}`;
             },
           },
           {

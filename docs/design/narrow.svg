@@ -114,14 +114,12 @@
 <text x="68.6" y="415.0" fill="#8b9dff" xml:space="preserve" textLength="497.4" lengthAdjust="spacingAndGlyphs">▸ commit + 1 more · installed together 2026-09-20 (2)      </text>
 <text x="667.1" y="415.0" fill="#8b9dff" xml:space="preserve" textLength="8.4" lengthAdjust="spacingAndGlyphs">│</text>
 <text x="18.0" y="434.0" fill="#8b9dff" xml:space="preserve" textLength="8.4" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="51.7" y="434.0" fill="#d7dae0" xml:space="preserve" textLength="160.2" lengthAdjust="spacingAndGlyphs">  pr-review        </text>
-<text x="211.9" y="434.0" fill="#f2c94c" xml:space="preserve" textLength="118.0" lengthAdjust="spacingAndGlyphs">global ✓      </text>
-<text x="329.9" y="434.0" fill="#8a93a6" xml:space="preserve" textLength="50.6" lengthAdjust="spacingAndGlyphs">    4 </text>
+<text x="68.6" y="434.0" fill="#8b9dff" xml:space="preserve" textLength="497.4" lengthAdjust="spacingAndGlyphs">▸ ⧉ vercel plugin (2)                                      </text>
 <text x="667.1" y="434.0" fill="#8b9dff" xml:space="preserve" textLength="8.4" lengthAdjust="spacingAndGlyphs">│</text>
 <text x="18.0" y="453.0" fill="#8b9dff" xml:space="preserve" textLength="8.4" lengthAdjust="spacingAndGlyphs">│</text>
-<text x="51.7" y="453.0" fill="#d7dae0" xml:space="preserve" textLength="160.2" lengthAdjust="spacingAndGlyphs">  release-notes    </text>
-<text x="211.9" y="453.0" fill="#5eb8f7" xml:space="preserve" textLength="118.0" lengthAdjust="spacingAndGlyphs">repo          </text>
-<text x="329.9" y="453.0" fill="#8a93a6" xml:space="preserve" textLength="50.6" lengthAdjust="spacingAndGlyphs">    2 </text>
+<text x="51.7" y="453.0" fill="#d7dae0" xml:space="preserve" textLength="160.2" lengthAdjust="spacingAndGlyphs">  pr-review        </text>
+<text x="211.9" y="453.0" fill="#f2c94c" xml:space="preserve" textLength="118.0" lengthAdjust="spacingAndGlyphs">global ✓      </text>
+<text x="329.9" y="453.0" fill="#8a93a6" xml:space="preserve" textLength="50.6" lengthAdjust="spacingAndGlyphs">    4 </text>
 <text x="667.1" y="453.0" fill="#8b9dff" xml:space="preserve" textLength="8.4" lengthAdjust="spacingAndGlyphs">│</text>
 <text x="18.0" y="472.0" fill="#8b9dff" xml:space="preserve" textLength="657.5" lengthAdjust="spacingAndGlyphs">╰────────────────────────────────────────────────────────────────────────────╯</text>
 <text x="18.0" y="491.0" fill="#5a6275" xml:space="preserve" textLength="657.5" lengthAdjust="spacingAndGlyphs">  type to filter · space ★ fix · enter actions · tab tabs · esc all projects ·</text>

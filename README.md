@@ -391,6 +391,7 @@ Most of what the app does also works as a command, for your agents, scripts and 
 skilllib                        open the app (prints `status` when piped)
 skilllib install <source>...    install from skills.sh, GitHub, or a folder (owner/repo, owner/repo@name, a URL)
                                  in a repo, also adds them here; --global loads them in every repo; --all installs every skill in a repo
+                                 a skill that looks risky is skipped; --allow-risky installs it
 skilllib search <query>         search skills.sh
 
 skilllib scan [folder...]       add project folders and scan them
@@ -418,6 +419,7 @@ skilllib usage [--days N]       which skills Claude Code used (a plugin's copy c
 skilllib check [--days N]        what loaded skills cost on every prompt, and which had no use
 skilllib plugin off|on <id>      turn a Claude Code plugin off or on (it stays installed)
 skilllib doctor [--fix]         find (and fix) problems
+skilllib audit [name|folder...] look for signs of malware in your skills (--all: every project)
 skilllib apply <id> [choice]    apply one problem's fix, or the choice you pick (ids from status or doctor --json)
 skilllib restore [name]         put back something skilllib moved out (copies moved together come back together)
 skilllib unhide <path>          show a hidden project again
@@ -428,13 +430,13 @@ skilllib --version
 
 The repo commands (`status`, `add`, `remove`, `sync`, `outdated`, `update`, `link`, `tidy`) work in a git repo or a folder with `skilllib.json`, and never in your home folder: skills there would load in every repo. Elsewhere they stop with an error. `--all`, `tidy --global` and `status --json` work from any folder; outside a repo, `status --json` lists only the global skills.
 
-Flags: `--personal` / `--shared` (for `add`: pin in your personal pins or in the repo's `skilllib.json`; see [Personal or shared pins](#personal-or-shared-pins)), `--force` (overwrite local edits, backed up to `~/.skilllib/edit-backup`), `--allow-tracked` (link into git-tracked folders, for that command only; skills git doesn't share are still left out), `--days N`, `--json`. For `tidy`: `--dry-run` (preview), `--allow-git` (also change committed files), `<name> --keep <folder>` (the copy that wins when copies differ).
+Flags: `--personal` / `--shared` (for `add`: pin in your personal pins or in the repo's `skilllib.json`; see [Personal or shared pins](#personal-or-shared-pins)), `--force` (overwrite local edits, backed up to `~/.skilllib/edit-backup`), `--allow-tracked` (link into git-tracked folders, for that command only; skills git doesn't share are still left out), `--allow-risky` (for `install`: also install a skill that the check stopped), `--days N`, `--json`. For `tidy`: `--dry-run` (preview), `--allow-git` (also change committed files), `<name> --keep <folder>` (the copy that wins when copies differ).
 
-A command exits 1 when it couldn't do all you asked: a skill skipped (not in the library, or local edits in the way), links git-tracked folders blocked, a link something else is in the way of (a file or another copy), an unknown `tidy` name or `--keep` folder, or (with `--all`, and `projects`) a repo left out because its `skilllib.json` can't be read. What it did do is still done, and listed. An unknown or misspelled flag is an error too, so a typo never runs silently. With `--json`, an error that stops a command prints `{"error": "…"}` on stdout as well as the message on stderr. The commands SKILL.md lists as messages-only print nothing on stdout otherwise: read their exit code.
+A command exits 1 when it couldn't do all you asked: a skill skipped (not in the library, local edits in the way, or `install` found signs of malware), a folder that `audit` couldn't open, links git-tracked folders blocked, a link something else is in the way of (a file or another copy), an unknown `tidy` name or `--keep` folder, or (with `--all`, and `projects`) a repo left out because its `skilllib.json` can't be read. What it did do is still done, and listed. An unknown or misspelled flag is an error too, so a typo never runs silently. With `--json`, an error that stops a command prints `{"error": "…"}` on stdout as well as the message on stderr. The commands SKILL.md lists as messages-only print nothing on stdout otherwise: read their exit code.
 
 Only one command at a time changes your skills. A command that changes something waits for another skilllib run to finish (two agents, or two worktrees). After 30 seconds it stops with an error and changes nothing: run it again. `status`, `list` and the other commands that only read never wait.
 
-**`--json`** prints one line of JSON on stdout, for scripts and agents. Messages and warnings go to stderr. It works with `status`, `list`, `show`, `projects`, `outdated`, `usage`, `doctor`, `apply`, `add`, `remove`, `sync`, `update`, `import`, `global` (the listing, `keep`, `unkeep`, `add`, `remove` and `move`), `agent-skill`, `install`, `search`, `check`, `plugin`, `link`, `tidy`, `restore` and `harnesses`. The output is shaped to keep agents fast and cheap:
+**`--json`** prints one line of JSON on stdout, for scripts and agents. Messages and warnings go to stderr. It works with `status`, `list`, `show`, `projects`, `outdated`, `usage`, `doctor`, `apply`, `add`, `remove`, `sync`, `update`, `import`, `global` (the listing, `keep`, `unkeep`, `add`, `remove` and `move`), `agent-skill`, `install`, `search`, `check`, `audit`, `plugin`, `link`, `tidy`, `restore` and `harnesses`. The output is shaped to keep agents fast and cheap:
 
 - **`status --json`** answers everything about the repo in one call:
   - the repo's skills, with their source, version, state and git state
@@ -491,6 +493,13 @@ Environment variables: `SKILLLIB_HOME` moves `~/.skilllib`, `$VISUAL` / `$EDITOR
 **Why does usage only count Claude Code?** It's the only agent whose transcripts skilllib reads. Grok keeps sessions under `~/.grok/sessions`, and Cursor doesn't keep them locally. Codex's format hasn't been tested yet. That's why "unused" is a strong hint, not proof.
 
 **Can it download skills?** Yes: `skilllib install owner/repo`, `owner/repo@skill`, a skills.sh or GitHub URL, or a local folder. It puts the skill in your library and, in a repo, adds it here. `--global` loads it in every repo. `skilllib search <query>` searches skills.sh. A repo with many skills is listed until you name one or pass `--all`. Everything else skilllib does stays on this machine.
+
+**Does it protect me from malicious skills?** Partly. In December 2026, attackers listed thousands of fake skills on skills.sh under the names of popular skills. The fake skills told agents to run malware. skilllib has three protections:
+- **You choose the owner.** `skilllib install react` lists the matches and installs nothing. Attackers can fake names, order and install counts on skills.sh.
+- **`skilllib install` examines each skill first.** It skips a skill that has a `node_modules` folder, a compiled program, an archive, an unknown binary file or a script that hides its code. It also skips a skill whose `SKILL.md` runs a command immediately or on load, and a skill that is too big to examine (more than 5,000 files and folders, or 128 MB). Some good skills do these things too. Read the findings first. If you trust the skill, use `--allow-risky`. `--force` does not turn this protection off. All other ways into your library (`import`, `global move`, `apply` and the app) show a warning, but they copy the skill.
+- **`skilllib audit` examines the skills that you have.** This includes skills from plugins and `npx skills`. Your agent can run it and examine the findings.
+
+skilllib reads the files and runs nothing. It finds common tricks, but not all of them. A skill with no findings can still be malicious. Install skills only from owners that you trust.
 
 **What's not supported yet?**
 - Grok plugins: they stay off until named in `~/.grok/config.toml`, and skilllib doesn't read that list yet.

@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { cli, endTempHome, tempHome } from "./testing.js";
 import { setHarnesses } from "./config.js";
 import { findIssues, runFix } from "./health.js";
 import { addSkill, importSkill, projectStatus, removeSkill, syncProject, updateProject } from "./library.js";
@@ -37,11 +37,7 @@ function clone(name: string, url: string): string {
 
 beforeEach(() => {
   forgetLatest();
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "skilllib-pins-")));
-  process.env.HOME = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, ".skilllib");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("pins");
   setHarnesses(["claude-code"]);
   writeSkill(join(tmp, "src", "alpha"), "v1");
   importSkill(join(tmp, "src", "alpha"));
@@ -49,7 +45,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(tmp, { recursive: true, force: true });
+  endTempHome(tmp);
 });
 
 test("remembering a project that's already listed doesn't rewrite the list", () => {
@@ -362,11 +358,10 @@ test("a monorepo package can't have personal pins", () => {
 });
 
 test("the CLI: --personal and --shared don't go together; --json says personal", () => {
-  const cli = (...args: string[]) => spawnSync(process.execPath, [join(import.meta.dir, "index.ts"), ...args], { cwd: repo, env: { ...process.env }, encoding: "utf-8" });
-  expect(JSON.parse(cli("add", "alpha", "--personal", "--shared", "--json").stdout).error).toContain("don't go together");
-  const added = cli("add", "alpha", "--json");
-  expect(JSON.parse(added.stdout)).toEqual([{ name: "alpha", action: "installed", to: 1, dirs: [".claude/skills"], personal: true }]);
-  expect(JSON.parse(cli("status", "--json").stdout).skills).toContainEqual({ source: "library", version: 1, git: "ignored", personal: true, skills: ["alpha"] });
+  expect(JSON.parse(cli(repo, "add", "alpha", "--personal", "--shared", "--json").out).error).toContain("don't go together");
+  const added = cli(repo, "add", "alpha", "--json");
+  expect(JSON.parse(added.out)).toEqual([{ name: "alpha", action: "installed", to: 1, dirs: [".claude/skills"], personal: true }]);
+  expect(JSON.parse(cli(repo, "status", "--json").out).skills).toContainEqual({ source: "library", version: 1, git: "ignored", personal: true, skills: ["alpha"] });
 });
 
 test("moving the only pin back to personal takes away the skilllib.json --shared made, so adds stay personal", () => {

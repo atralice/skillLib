@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { endTempHome, tempHome } from "../testing.js";
 import { setHarnesses } from "../config.js";
 import { addSkill, importSkill, isLink, listBackups } from "../library.js";
 import { rememberProjects } from "../project.js";
@@ -15,7 +15,7 @@ import { deleteLibraryFix, failed, issueOf, issuesAt, machineActions, pinFix, pl
 
 let tmp: string;
 let repo: string;
-const env = { HOME: process.env.HOME, cwd: process.cwd() };
+const cwd = process.cwd();
 
 function writeSkill(dir: string, body = "body") {
   mkdirSync(dir, { recursive: true });
@@ -24,11 +24,7 @@ function writeSkill(dir: string, body = "body") {
 
 beforeEach(() => {
   forgetLatest();
-  tmp = mkdtempSync(join(tmpdir(), "skilllib-tui-"));
-  process.env.HOME = tmp;
-  process.env.SKILLLIB_HOME = join(tmp, "home");
-  process.env.CLAUDE_CONFIG_DIR = join(tmp, ".claude");
-  delete process.env.CODEX_HOME;
+  tmp = tempHome("tui", { state: "home", linked: true });
   setHarnesses(["claude-code"]);
   repo = join(tmp, "app");
   mkdirSync(join(repo, ".git"), { recursive: true });
@@ -37,11 +33,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  process.chdir(env.cwd);
-  rmSync(tmp, { recursive: true, force: true });
-  process.env.HOME = env.HOME;
-  delete process.env.SKILLLIB_HOME;
-  delete process.env.CLAUDE_CONFIG_DIR;
+  process.chdir(cwd);
+  endTempHome(tmp);
 });
 
 const local = (w: World, name: string) => usable(w, "app").find((u) => u.local && u.name === name)!;
@@ -300,6 +293,17 @@ test("replacing a plugin whose skill your library has differently changes nothin
   expect(r).toEqual(failed("tools@mk kept: you have different lint (in your library or global skills); keep yours, or update or delete it first"));
   // Nothing copied in before it said no.
   expect(loadWorld().library.map((l) => l.name)).toEqual(["lint"]);
+});
+
+test("replacing a plugin with a skill that can't be copied changes nothing", () => {
+  fakePlugin();
+  const w = loadWorld();
+  const plugin = w.plugins.find((p) => p.id === "tools@mk")!;
+  const odd = join(plugin.skills.find((s) => s.name === "lint")!.path, "SKILL.md");
+  rmSync(odd);
+  mkdirSync(odd);
+  expect(said(withClaude(false, () => replacePluginFix(plugin).pickRepos!(w, [])))).toContain("tools@mk kept, nothing changed: lint can't be copied");
+  expect(loadWorld().library).toEqual([]);
 });
 
 test("replacing a plugin whose skill you have differently in your global skills changes nothing: yours wins", () => {

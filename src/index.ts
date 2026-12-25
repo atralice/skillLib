@@ -12,6 +12,7 @@ skilllib — one library of agent skills, installed per project, visible to ever
   skilllib install <source>...   Install skills from skills.sh, GitHub, or a folder
                                  (owner/repo, owner/repo@skill, a skills.sh URL, or a path)
                                  In a repo, also adds them here. --global loads them everywhere
+                                 A skill that looks risky is skipped (--allow-risky installs it)
   skilllib search <query>        Search skills.sh
 
 Set up:
@@ -50,6 +51,9 @@ Library:
   skilllib plugin off|on <id>    Turn a Claude Code plugin off or on (it stays installed)
 
 Health:
+  skilllib audit [name|folder...] [--all]
+                                 Look for signs of malware in your library, global skills and
+                                 this repo's (--all: every project). Reads only, runs nothing
   skilllib doctor [--fix]        Broken links, duplicates, out-of-date projects
   skilllib apply <id> [choice]   Apply one issue's fix, or the choice you pick (number or label)
   skilllib restore [name]        Restore something skilllib moved out of the way
@@ -60,9 +64,10 @@ Agents:
                                  Teach your agents to use skilllib, so you can ask them
                                  "which skills can you use here?" in any repo
   --json                         Machine-readable output (status list show projects outdated
-                                 usage doctor apply add remove sync update import global agent-skill install search check plugin link tidy restore harnesses)
+                                 usage doctor apply add remove sync update import global agent-skill install search check audit plugin link tidy restore harnesses)
 
-Options: --force (overwrite local edits)  --allow-tracked (link into git-tracked skill folders)  --days N
+Options: --force (overwrite local edits)  --allow-tracked (link into git-tracked skill folders)
+         --allow-risky (install a skill the check stopped)  --days N
 `.trim();
 
 /** Version from the package.json shipped next to dist/. */
@@ -102,8 +107,9 @@ const FLAGS_OF: Record<string, string[]> = {
   apply: ["days"],
   usage: ["days"],
   check: ["days"],
+  audit: ["all"],
   plugin: [],
-  install: ["force", "global", "all", "allow-tracked"],
+  install: ["force", "global", "all", "allow-tracked", "allow-risky"],
   search: [],
   "agent-skill": [],
   version: [],
@@ -116,7 +122,7 @@ const NO_ARGS = new Set(["", "ui", "status", "outdated", "list", "projects", "li
  * Commands that change nothing a second run could lose: they don't take the lock. Every other command does, so a
  * new command is safe before anyone thinks about it. `install` takes it itself, after its download (commands.ts).
  */
-const NO_LOCK = new Set(["ui", "status", "list", "show", "projects", "outdated", "usage", "check", "search", "install", "version", "help"]);
+const NO_LOCK = new Set(["ui", "status", "list", "show", "projects", "outdated", "usage", "check", "audit", "search", "install", "version", "help"]);
 /** Commands that only list when they get no argument (`skilllib global`, `skilllib restore`): then they don't wait either. */
 const LISTS_BARE = new Set(["global", "restore", "harnesses", "folders", "agent-skill"]);
 
@@ -201,6 +207,8 @@ async function main() {
       return commands.usage(args);
     case "check":
       return commands.check(args);
+    case "audit":
+      return commands.audit(args);
     case "plugin":
       return commands.pluginCommand(args);
     case "agent-skill":
